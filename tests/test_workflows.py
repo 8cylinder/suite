@@ -38,6 +38,11 @@ def test_github_repo(remote: str | None, expected: str | None) -> None:
     assert github_repo(remote) == expected
 
 
+_REPO_INFO = json.dumps(
+    {"isPrivate": False, "defaultBranchRef": {"name": "main"}}
+)
+
+
 def _app(
     *,
     remote: str | None = "https://github.com/owner/repo.git",
@@ -138,6 +143,8 @@ def test_check_workflows_reports_ok(
     ]
 
     def fake_gh(*args: str, timeout: int = 30) -> str:
+        if args[:2] == ("repo", "view"):
+            return _REPO_INFO
         assert args[:2] == ("run", "list")
         assert "--branch" in args
         return json.dumps(runs)
@@ -152,8 +159,15 @@ def test_check_workflows_reports_ok(
 def test_check_workflows_no_runs_is_skipped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(workflows, "_gh", lambda *args, **kwargs: "[]")
-    assert check_workflows(_app(), branch="main").state == "skipped"
+    def fake_gh(*args: str, timeout: int = 30) -> str:
+        if args[:2] == ("repo", "view"):
+            return _REPO_INFO
+        return "[]"
+
+    monkeypatch.setattr(workflows, "_gh", fake_gh)
+    result = check_workflows(_app(), branch="main")
+    assert result.state == "skipped"
+    assert result.private is False
 
 
 def test_check_workflows_fallback_to_default_branch(
@@ -182,7 +196,37 @@ def test_check_workflows_fallback_to_default_branch(
     monkeypatch.setattr(workflows, "_gh", fake_gh)
     result = check_workflows(_app(), branch=None)
     assert result.state == "ok"
+    assert result.private is False
     assert calls[0][:2] == ("repo", "view")
+
+
+def test_check_workflows_reports_private_repo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_gh(*args: str, timeout: int = 30) -> str:
+        if args[:2] == ("repo", "view"):
+            return json.dumps(
+                {
+                    "isPrivate": True,
+                    "defaultBranchRef": {"name": "main"},
+                }
+            )
+        return json.dumps(
+            [
+                {
+                    "workflowName": "CI",
+                    "conclusion": "success",
+                    "status": "completed",
+                    "databaseId": 1,
+                    "createdAt": "2026-01-01T00:00:00Z",
+                }
+            ]
+        )
+
+    monkeypatch.setattr(workflows, "_gh", fake_gh)
+    result = check_workflows(_app(), branch="main")
+    assert result.state == "ok"
+    assert result.private is True
 
 
 def test_check_workflows_reports_failure_details(
@@ -239,6 +283,8 @@ def test_check_workflows_reports_failure_details(
     calls: list[tuple[str, ...]] = []
 
     def fake_gh(*args: str, timeout: int = 30) -> str:
+        if args[:2] == ("repo", "view"):
+            return _REPO_INFO
         calls.append(args)
         if args[:2] == ("run", "list"):
             return json.dumps(runs)
@@ -292,6 +338,8 @@ def test_check_workflows_extracts_traceback_details(
     )
 
     def fake_gh(*args: str, timeout: int = 30) -> str:
+        if args[:2] == ("repo", "view"):
+            return _REPO_INFO
         if args[:2] == ("run", "list"):
             return json.dumps(runs)
         if any("actions/runs/42/jobs" in arg for arg in args):
@@ -342,6 +390,8 @@ def test_check_workflows_uses_tail_when_no_error_keywords(
     )
 
     def fake_gh(*args: str, timeout: int = 30) -> str:
+        if args[:2] == ("repo", "view"):
+            return _REPO_INFO
         if args[:2] == ("run", "list"):
             return json.dumps(runs)
         if any("actions/runs/42/jobs" in arg for arg in args):
@@ -372,6 +422,8 @@ def test_check_workflows_falls_back_when_annotations_fail(
     ]
 
     def fake_gh(*args: str, timeout: int = 30) -> str:
+        if args[:2] == ("repo", "view"):
+            return _REPO_INFO
         if args[:2] == ("run", "list"):
             return json.dumps(runs)
         if any("actions/runs/42/jobs" in arg for arg in args):
@@ -422,6 +474,8 @@ def test_check_workflows_counts_multiple_failures(
     ]
 
     def fake_gh(*args: str, timeout: int = 30) -> str:
+        if args[:2] == ("repo", "view"):
+            return _REPO_INFO
         if args[:2] == ("run", "list"):
             return json.dumps(runs)
         if any("actions/runs" in arg for arg in args):
@@ -451,9 +505,13 @@ def test_check_workflows_reports_running(
             "createdAt": "2026-01-01T00:00:00Z",
         }
     ]
-    monkeypatch.setattr(
-        workflows, "_gh", lambda *args, **kwargs: json.dumps(runs)
-    )
+
+    def fake_gh(*args: str, timeout: int = 30) -> str:
+        if args[:2] == ("repo", "view"):
+            return _REPO_INFO
+        return json.dumps(runs)
+
+    monkeypatch.setattr(workflows, "_gh", fake_gh)
     result = check_workflows(_app(), branch="main")
     assert result.state == "running"
     assert result.issues == ()
@@ -509,6 +567,8 @@ def test_check_workflows_truncates_long_log_detail(
     ]
 
     def fake_gh(*args: str, timeout: int = 30) -> str:
+        if args[:2] == ("repo", "view"):
+            return _REPO_INFO
         if args[:2] == ("run", "list"):
             return json.dumps(runs)
         if any("actions/runs" in arg for arg in args):

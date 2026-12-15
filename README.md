@@ -148,8 +148,10 @@ column is omitted entirely.
 The **Workflows** column appears only with `--workflows`. It shows `✓` when
 every latest workflow run passed, `x` when a workflow failed or could not be
 checked, and `-` for misc entries, non-GitHub remotes, repositories with no
-runs, and workflows still running. Workflow checks use the application's
-configured GitHub remote and the `gh` CLI.
+runs, and workflows still running. When the GitHub repository is private, a red
+`◆` is added after the application name in the **App** column (for example
+`dotfig-store ◆`). Workflow checks use the application's configured GitHub
+remote and the `gh` CLI.
 
 After the table, `suite check --workflows` prints a **Workflow issues** section
 for each application with failed workflows or check errors. Each entry names

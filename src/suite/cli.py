@@ -693,12 +693,17 @@ def _check_table(
     ) in enumerate(zip(entries, rows, strict=True)):
         full_styles = _check_styles(result, listed, has_completion, workflow)
         styles = [full_styles[column] for column in columns]
-        table.add_row(
-            *(
-                Text(cell, style=style)
-                for cell, style in zip(row, styles, strict=True)
-            )
-        )
+        cells: list[Text] = []
+        for cell_index, (cell, style) in enumerate(
+            zip(row, styles, strict=True)
+        ):
+            if cell_index == 0 and workflow is not None and workflow.private:
+                text = Text(result.app.name, style=style)
+                text.append(" ◆", style="red")
+                cells.append(text)
+            else:
+                cells.append(Text(cell, style=style))
+        table.add_row(*cells)
         if (
             result.app.kind == "misc"
             and index + 1 < len(entries)
@@ -727,6 +732,8 @@ def _check_row(
     workflow: WorkflowResult | None = None,
 ) -> tuple[str, str, str, str, str, str, str, str, str]:
     name = result.app.name
+    if workflow is not None and workflow.private:
+        name = f"{name} ◆"
     local_dir = display_path(result.app.local_dir)
     project = "✓" if listed else "x"
     completion = (

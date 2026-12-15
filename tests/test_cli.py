@@ -2330,3 +2330,85 @@ def test_check_workflow_cells_cover_states(
         "delta": "x",
         "gamma": "x",
     }
+
+
+def _strip_ansi(text: str) -> str:
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+
+def test_check_workflows_marks_private_repo_with_red_diamond(
+    config_file: Path,
+    tty_output: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for name in ("dotfig-store", "public-app"):
+        _add_github_app(tmp_path, name)
+
+    monkeypatch.setattr(
+        cli,
+        "check_app",
+        lambda app, *, fetch=True: CheckResult(
+            app=app, upstream="origin/main", branch="main"
+        ),
+    )
+    monkeypatch.setattr(
+        cli,
+        "check_workflows",
+        lambda app, *, branch=None: WorkflowResult(
+            state="ok",
+            repo=f"8cylinder/{app.name}",
+            private=app.name == "dotfig-store",
+        ),
+    )
+    monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
+    capsys.readouterr()
+
+    assert (
+        main(["--color", "always", "check", "--no-fetch", "--workflows"]) == 0
+    )
+
+    output = capsys.readouterr().out
+    plain = _strip_ansi(output)
+    assert "dotfig-store ◆" in plain
+    assert "public-app ◆" not in plain
+    diamond_pos = output.index("◆")
+    prefix = output[max(0, diamond_pos - 20) : diamond_pos]
+    assert re.search(r"\x1b\[[0-9;]*31m", prefix)
+
+
+def test_check_workflows_marks_private_repo_when_piped(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for name in ("dotfig-store", "public-app"):
+        _add_github_app(tmp_path, name)
+
+    monkeypatch.setattr(
+        cli,
+        "check_app",
+        lambda app, *, fetch=True: CheckResult(
+            app=app, upstream="origin/main", branch="main"
+        ),
+    )
+    monkeypatch.setattr(
+        cli,
+        "check_workflows",
+        lambda app, *, branch=None: WorkflowResult(
+            state="ok",
+            repo=f"8cylinder/{app.name}",
+            private=app.name == "dotfig-store",
+        ),
+    )
+    monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
+    monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
+    capsys.readouterr()
+
+    assert main(["check", "--no-fetch", "--workflows"]) == 0
+
+    rows = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
+    names = {row[0] for row in rows}
+    assert names == {"dotfig-store ◆", "public-app"}

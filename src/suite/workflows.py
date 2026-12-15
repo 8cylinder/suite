@@ -140,7 +140,10 @@ def check_workflows(app: App, *, branch: str | None = None) -> WorkflowResult:
 
 
 def _check_workflows(repo: str, *, branch: str | None) -> WorkflowResult:
-    selected_branch = branch or _default_branch(repo)
+    private, default_branch = _repo_info(repo)
+    selected_branch = branch or default_branch
+    if not selected_branch:
+        raise _GhError("could not determine the default branch")
     payload = _gh_json(
         "run",
         "list",
@@ -158,7 +161,7 @@ def _check_workflows(repo: str, *, branch: str | None) -> WorkflowResult:
     )
     latest = _latest_runs(payload)
     if not latest:
-        return WorkflowResult(repo=repo)
+        return WorkflowResult(repo=repo, private=private)
 
     failed: list[tuple[str, Mapping[str, Any]]] = []
     running: list[str] = []
@@ -173,12 +176,14 @@ def _check_workflows(repo: str, *, branch: str | None) -> WorkflowResult:
 
     if failed:
         issues = tuple(_failure_issue(repo, name, run) for name, run in failed)
-        return WorkflowResult(state="failed", repo=repo, issues=issues)
+        return WorkflowResult(
+            state="failed", repo=repo, private=private, issues=issues
+        )
 
     if running:
-        return WorkflowResult(state="running", repo=repo)
+        return WorkflowResult(state="running", repo=repo, private=private)
 
-    return WorkflowResult(state="ok", repo=repo)
+    return WorkflowResult(state="ok", repo=repo, private=private)
 
 
 def _latest_runs(payload: object) -> dict[str, Mapping[str, Any]]:
@@ -197,15 +202,25 @@ def _latest_runs(payload: object) -> dict[str, Mapping[str, Any]]:
     return latest
 
 
-def _default_branch(repo: str) -> str:
-    payload = _gh_json("repo", "view", repo, "--json", "defaultBranchRef")
-    if isinstance(payload, Mapping):
-        ref = cast(Mapping[str, Any], payload).get("defaultBranchRef")
-        if isinstance(ref, Mapping):
-            name = cast(Mapping[str, Any], ref).get("name")
-            if isinstance(name, str) and name:
-                return name
-    raise _GhError("could not determine the default branch")
+def _repo_info(repo: str) -> tuple[bool, str | None]:
+    payload = _gh_json(
+        "repo",
+        "view",
+        repo,
+        "--json",
+        "isPrivate,defaultBranchRef",
+    )
+    if not isinstance(payload, Mapping):
+        raise _GhError("gh returned unexpected repository information")
+    data = cast(Mapping[str, Any], payload)
+    private = data.get("isPrivate") is True
+    default_branch: str | None = None
+    ref = data.get("defaultBranchRef")
+    if isinstance(ref, Mapping):
+        name = cast(Mapping[str, Any], ref).get("name")
+        if isinstance(name, str) and name:
+            default_branch = name
+    return private, default_branch
 
 
 def _failure_issue(

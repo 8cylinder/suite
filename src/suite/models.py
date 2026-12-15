@@ -55,6 +55,7 @@ class WorkflowResult:
 
     state: WorkflowState = "skipped"
     repo: str | None = None
+    private: bool = False
     issues: tuple[WorkflowIssue, ...] = ()
 
     @property
