@@ -113,6 +113,22 @@ def ensure_gh_authenticated() -> None:
         )
 
 
+def check_private(app: App) -> bool:
+    """Best-effort check whether an application's GitHub repo is private."""
+    if app.kind == "misc":
+        return False
+    repo = github_repo(app.remote)
+    if repo is None:
+        return False
+    try:
+        payload = _gh_json("repo", "view", repo, "--json", "isPrivate")
+    except _GhError:
+        return False
+    if isinstance(payload, Mapping):
+        return cast(Mapping[str, Any], payload).get("isPrivate") is True
+    return False
+
+
 def check_workflows(app: App, *, branch: str | None = None) -> WorkflowResult:
     """Check the latest GitHub workflow runs for one application."""
     if app.kind == "misc":

@@ -32,6 +32,7 @@ from .make import has_install, run_install
 from .models import App, CheckResult, WorkflowResult
 from .prompt_projects import add_projects, load_projects
 from .workflows import (
+    check_private,
     check_workflows,
     ensure_gh_authenticated,
     github_repo,
@@ -557,7 +558,7 @@ def _check_all(
     def run(app: App) -> tuple[CheckResult, WorkflowResult | None]:
         result = check_app(app, fetch=fetch)
         if not workflows:
-            return result, None
+            return result, WorkflowResult(private=check_private(app))
         branch = result.branch if result.state == "ok" else None
         return result, check_workflows(app, branch=branch)
 

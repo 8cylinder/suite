@@ -2412,3 +2412,28 @@ def test_check_workflows_marks_private_repo_when_piped(
     rows = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
     names = {row[0] for row in rows}
     assert names == {"dotfig-store ◆", "public-app"}
+
+
+def test_plain_check_marks_private_github_repo(
+    config_file: Path,
+    tty_output: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _add_github_app(tmp_path, "dotfig-store")
+
+    monkeypatch.setattr(
+        cli,
+        "check_app",
+        lambda app, *, fetch=True: CheckResult(
+            app=app, upstream="origin/main", branch="main"
+        ),
+    )
+    monkeypatch.setattr(cli, "check_private", lambda app: True)
+    capsys.readouterr()
+
+    assert main([]) == 0
+
+    output = capsys.readouterr().out
+    assert "dotfig-store ◆" in output

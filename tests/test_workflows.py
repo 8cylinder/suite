@@ -11,6 +11,7 @@ from suite import workflows
 from suite.errors import SuiteError
 from suite.models import App
 from suite.workflows import (
+    check_private,
     check_workflows,
     ensure_gh_authenticated,
     github_repo,
@@ -120,6 +121,34 @@ def test_check_workflows_skips_misc_and_non_github() -> None:
         "skipped"
     )
     assert check_workflows(_app(remote=None)).state == "skipped"
+
+
+def test_check_private(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected(*args: str, timeout: int = 30) -> str:
+        raise AssertionError("gh should not be called")
+
+    monkeypatch.setattr(workflows, "_gh", unexpected)
+    assert check_private(_app(kind="misc")) is False
+    assert check_private(_app(remote="git@example.com:a/b.git")) is False
+    assert check_private(_app(remote=None)) is False
+
+    def private(*args: str, timeout: int = 30) -> str:
+        return json.dumps({"isPrivate": True})
+
+    monkeypatch.setattr(workflows, "_gh", private)
+    assert check_private(_app()) is True
+
+    def malformed(*args: str, timeout: int = 30) -> str:
+        return json.dumps([])
+
+    monkeypatch.setattr(workflows, "_gh", malformed)
+    assert check_private(_app()) is False
+
+    def fail(*args: str, timeout: int = 30) -> str:
+        raise workflows._GhError("unavailable")
+
+    monkeypatch.setattr(workflows, "_gh", fail)
+    assert check_private(_app()) is False
 
 
 def test_check_workflows_reports_ok(
