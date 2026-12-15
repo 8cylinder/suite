@@ -6,6 +6,7 @@ from typing import Literal
 
 CheckState = Literal["ok", "missing", "not-git", "error"]
 AppKind = Literal["app", "misc"]
+WorkflowState = Literal["ok", "failed", "running", "error", "skipped"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,3 +37,15 @@ class CheckResult:
     @property
     def has_problem(self) -> bool:
         return self.state != "ok"
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowResult:
+    """The status of one application's latest GitHub workflow runs."""
+
+    state: WorkflowState = "skipped"
+    message: str = ""
+
+    @property
+    def has_problem(self) -> bool:
+        return self.state in ("failed", "error")
