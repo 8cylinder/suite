@@ -14,7 +14,7 @@ import pytest
 from suite import cli
 from suite.cli import main
 from suite.errors import SuiteError
-from suite.models import App, CheckResult
+from suite.models import App, CheckResult, WorkflowResult
 
 
 @pytest.fixture
@@ -2019,3 +2019,241 @@ def test_long_help_flags(
     assert "Usage: suite" in output
     assert "\x1b" not in output
     assert not config_file.exists()
+
+
+def _add_github_app(tmp_path: Path, name: str, *, kind: str = "app") -> None:
+    (tmp_path / name).mkdir()
+    args = [
+        "add",
+        name,
+        str(tmp_path / name),
+        "--remote",
+        f"https://github.com/owner/{name}.git",
+    ]
+    if kind == "misc":
+        args.append("--misc")
+    assert main(args) == 0
+
+
+def test_check_workflows_flag_adds_status_column(
+    config_file: Path,
+    tty_output: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _add_github_app(tmp_path, "one")
+    authenticated: list[bool] = []
+
+    def fake_check_app(app: App, *, fetch: bool = True) -> CheckResult:
+        return CheckResult(app=app, upstream="origin/main", branch="main")
+
+    def fake_check_workflows(
+        app: App, *, branch: str | None = None
+    ) -> WorkflowResult:
+        assert branch == "main"
+        return WorkflowResult(state="ok")
+
+    monkeypatch.setattr(cli, "check_app", fake_check_app)
+    monkeypatch.setattr(cli, "check_workflows", fake_check_workflows)
+    monkeypatch.setattr(
+        cli,
+        "ensure_gh_authenticated",
+        lambda: authenticated.append(True),
+    )
+    capsys.readouterr()
+
+    assert main(["check", "--no-fetch", "--workflows"]) == 0
+
+    output = capsys.readouterr().out
+    assert "Workflows" in output
+    assert _table_fields(output, "one")[-1] == "✓"
+    assert authenticated == [True]
+
+
+def test_check_workflows_checks_all_before_exit(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for name in ("zeta", "alpha"):
+        _add_github_app(tmp_path, name)
+    checked: list[str] = []
+
+    def fake_check_app(app: App, *, fetch: bool = True) -> CheckResult:
+        return CheckResult(app=app, upstream="origin/main", branch="main")
+
+    def fake_check_workflows(
+        app: App, *, branch: str | None = None
+    ) -> WorkflowResult:
+        checked.append(app.name)
+        if app.name == "alpha":
+            return WorkflowResult(
+                state="failed", message="CI: test / pytest — boom"
+            )
+        return WorkflowResult(state="ok")
+
+    monkeypatch.setattr(cli, "check_app", fake_check_app)
+    monkeypatch.setattr(cli, "check_workflows", fake_check_workflows)
+    monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
+    monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
+    capsys.readouterr()
+
+    assert main(["check", "--no-fetch", "--workflows"]) == 1
+
+    out = capsys.readouterr().out
+    assert checked == ["alpha", "zeta"]
+    lines = out.splitlines()
+    assert [line.split("\t")[0] for line in lines] == ["alpha", "zeta"]
+    assert lines[0].split("\t")[-1] == "CI: test / pytest — boom"
+    assert lines[1].split("\t")[-1] == "✓"
+    assert len(lines[0].split("\t")) == 8
+
+
+def test_check_workflows_requires_gh_authentication(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _add_github_app(tmp_path, "one")
+    checked: list[str] = []
+
+    def fake_check_app(app: App, *, fetch: bool = True) -> CheckResult:
+        checked.append(app.name)
+        return CheckResult(app=app)
+
+    def unauthenticated() -> None:
+        raise SuiteError(
+            "gh is not authenticated; run `gh auth login` and retry"
+        )
+
+    monkeypatch.setattr(cli, "check_app", fake_check_app)
+    monkeypatch.setattr(cli, "ensure_gh_authenticated", unauthenticated)
+    capsys.readouterr()
+
+    assert main(["check", "--no-fetch", "--workflows"]) == 2
+
+    captured = capsys.readouterr()
+    assert "gh auth login" in captured.err
+    assert captured.out == ""
+    assert checked == []
+
+
+def test_check_workflows_skips_preflight_when_no_github_apps(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _add_github_app(tmp_path, "docs", kind="misc")
+    (tmp_path / "other").mkdir()
+    assert (
+        main(
+            [
+                "add",
+                "other",
+                str(tmp_path / "other"),
+                "--remote",
+                "git@example.com:other.git",
+            ]
+        )
+        == 0
+    )
+
+    def fail() -> None:
+        raise AssertionError("gh preflight should not run")
+
+    monkeypatch.setattr(
+        cli,
+        "check_app",
+        lambda app, *, fetch=True: CheckResult(app=app),
+    )
+    monkeypatch.setattr(cli, "ensure_gh_authenticated", fail)
+    monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
+    capsys.readouterr()
+
+    assert main(["check", "--no-fetch", "--workflows"]) == 0
+
+    fields = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
+    assert len(fields) == 2
+    assert all(len(row) == 9 for row in fields)
+    assert all(row[-1] == "-" for row in fields)
+
+
+def test_check_workflows_reports_error_warning(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _add_github_app(tmp_path, "one")
+    monkeypatch.setattr(
+        cli,
+        "check_app",
+        lambda app, *, fetch=True: CheckResult(
+            app=app, upstream="origin/main", branch="main"
+        ),
+    )
+    monkeypatch.setattr(
+        cli,
+        "check_workflows",
+        lambda app, *, branch=None: WorkflowResult(
+            state="error", message="network unavailable"
+        ),
+    )
+    monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
+    monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
+    capsys.readouterr()
+
+    assert main(["check", "--no-fetch", "--workflows"]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[0].split("\t")[-1] == (
+        "error: network unavailable"
+    )
+    assert "warning: one: network unavailable" in captured.err
+
+
+def test_check_workflow_cells_cover_states(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    states = {
+        "alpha": WorkflowResult(state="ok"),
+        "beta": WorkflowResult(state="running", message="queued"),
+        "gamma": WorkflowResult(state="error"),
+        "delta": WorkflowResult(state="failed"),
+    }
+    for name in states:
+        _add_github_app(tmp_path, name)
+
+    monkeypatch.setattr(
+        cli,
+        "check_app",
+        lambda app, *, fetch=True: CheckResult(
+            app=app, upstream="origin/main", branch="main"
+        ),
+    )
+    monkeypatch.setattr(
+        cli, "check_workflows", lambda app, *, branch=None: states[app.name]
+    )
+    monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
+    monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
+    capsys.readouterr()
+
+    assert main(["check", "--no-fetch", "--workflows"]) == 1
+
+    rows = {
+        line.split("\t")[0]: line.split("\t")[-1]
+        for line in capsys.readouterr().out.splitlines()
+    }
+    assert rows == {
+        "alpha": "✓",
+        "beta": "queued",
+        "delta": "failed",
+        "gamma": "error: unknown error",
+    }

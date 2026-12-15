@@ -29,8 +29,13 @@ from .config import (
 from .errors import SuiteError
 from .git import check_app, clone_app, get_remote_url, pull_app
 from .make import has_install, run_install
-from .models import App, CheckResult
+from .models import App, CheckResult, WorkflowResult
 from .prompt_projects import add_projects, load_projects
+from .workflows import (
+    check_workflows,
+    ensure_gh_authenticated,
+    github_repo,
+)
 
 CHECK_HEADERS = (
     "App",
@@ -41,6 +46,7 @@ CHECK_HEADERS = (
     "To push",
     "To pull",
     "Detail",
+    "Workflows",
 )
 
 # A section break uses the box's "row" characters, while the header rule uses
@@ -146,12 +152,18 @@ def cli(ctx: click.Context, color: str) -> None:
     is_flag=True,
     help="add missing applications to ~/.prompt-projects",
 )
+@click.option(
+    "--workflows",
+    is_flag=True,
+    help="check GitHub Actions workflow status",
+)
 @click.pass_context
 def check(
     ctx: click.Context,
     app: tuple[str, ...],
     no_fetch: bool,
     update_dot_project: bool,
+    workflows: bool,
 ) -> None:
     """Show changes to commit and commits to pull."""
     ctx.exit(
@@ -161,6 +173,7 @@ def check(
             list(app),
             no_fetch=no_fetch,
             update_dot_project=update_dot_project,
+            workflows=workflows,
         )
     )
 
@@ -345,6 +358,7 @@ def _cmd_check(
     *,
     no_fetch: bool = False,
     update_dot_project: bool = False,
+    workflows: bool = False,
 ) -> int:
     if names:
         known = {app.name for app in config.apps}
@@ -366,6 +380,11 @@ def _cmd_check(
             err.print(message)
         return 0
 
+    if workflows and any(
+        app.kind != "misc" and github_repo(app.remote) for app in apps
+    ):
+        ensure_gh_authenticated()
+
     projects = set(load_projects())
     missing = [app for app in apps if app.name not in projects]
     if update_dot_project and missing:
@@ -381,9 +400,15 @@ def _cmd_check(
 
     if tty:
         with out.status("Checking apps…", spinner="dots"):
-            results = _check_all(apps, fetch=not no_fetch)
+            checked = _check_all(apps, fetch=not no_fetch, workflows=workflows)
     else:
-        results = _check_all(apps, fetch=not no_fetch)
+        checked = _check_all(apps, fetch=not no_fetch, workflows=workflows)
+    results = [result for result, _ in checked]
+    workflow_results = {
+        result.app.name: workflow
+        for result, workflow in checked
+        if workflow is not None
+    }
     results.sort(key=lambda result: _app_sort_key(result.app))
 
     entries = [
@@ -393,23 +418,26 @@ def _cmd_check(
             None
             if result.app.kind == "misc"
             else has_bash_completion(result.app.name),
+            workflow_results.get(result.app.name),
         )
         for result in results
     ]
     rows = [
-        _check_row(result, listed, has_completion)
-        for result, listed, has_completion in entries
+        _check_row(result, listed, has_completion, workflow)
+        for result, listed, has_completion, workflow in entries
     ]
-    headers, rows = _visible_rows(rows)
+    columns = _column_indices(rows, include_workflows=workflows)
+    headers = tuple(CHECK_HEADERS[column] for column in columns)
+    visible_rows = [tuple(row[column] for column in columns) for row in rows]
 
     if tty:
         out.print(
-            _check_table(entries, rows, headers, out),
+            _check_table(entries, visible_rows, headers, out, columns),
             soft_wrap=True,
             crop=False,
         )
     else:
-        for row in rows:
+        for row in visible_rows:
             click.echo("\t".join(row))
 
     for result in results:
@@ -420,8 +448,21 @@ def _cmd_check(
                 f"{escape(result.fetch_error)}",
                 soft_wrap=True,
             )
+        workflow = workflow_results.get(result.app.name)
+        if workflow is not None and workflow.state == "error":
+            err.print(
+                "[yellow]warning:[/yellow] "
+                f"{escape(result.app.name)}: "
+                f"{escape(workflow.message)}",
+                soft_wrap=True,
+            )
 
-    return 1 if any(result.has_problem for result in results) else 0
+    workflow_problem = any(
+        workflow.has_problem for workflow in workflow_results.values()
+    )
+    if any(result.has_problem for result in results) or workflow_problem:
+        return 1
+    return 0
 
 
 def _cmd_update(ctx: click.Context, config: Config) -> int:
@@ -438,9 +479,10 @@ def _cmd_update(ctx: click.Context, config: Config) -> int:
 
     if tty:
         with out.status("Checking apps…", spinner="dots"):
-            results = _check_all(apps, fetch=True)
+            checked = _check_all(apps, fetch=True)
     else:
-        results = _check_all(apps, fetch=True)
+        checked = _check_all(apps, fetch=True)
+    results = [result for result, _ in checked]
     results.sort(key=lambda result: _app_sort_key(result.app))
 
     for result in results:
@@ -510,21 +552,34 @@ def _can_update(result: CheckResult) -> bool:
     )
 
 
-def _check_all(apps: Sequence[App], *, fetch: bool) -> list[CheckResult]:
+def _check_all(
+    apps: Sequence[App], *, fetch: bool, workflows: bool = False
+) -> list[tuple[CheckResult, WorkflowResult | None]]:
     """Check every application concurrently, preserving the input order."""
     if not apps:
         return []
+
+    def run(app: App) -> tuple[CheckResult, WorkflowResult | None]:
+        result = check_app(app, fetch=fetch)
+        if not workflows:
+            return result, None
+        branch = result.branch if result.state == "ok" else None
+        return result, check_workflows(app, branch=branch)
+
     with ThreadPoolExecutor(max_workers=len(apps)) as pool:
-        return list(pool.map(lambda app: check_app(app, fetch=fetch), apps))
+        return list(pool.map(run, apps))
 
 
-def _visible_rows(
-    rows: Sequence[tuple[str, ...]],
-) -> tuple[tuple[str, ...], list[tuple[str, ...]]]:
-    """Drop the Detail column when no row has anything to put in it."""
-    if any(row[-1] for row in rows):
-        return CHECK_HEADERS, list(rows)
-    return CHECK_HEADERS[:-1], [row[:-1] for row in rows]
+def _column_indices(
+    rows: Sequence[tuple[str, ...]], *, include_workflows: bool
+) -> list[int]:
+    """Drop blank optional columns, keeping Workflows when requested."""
+    columns = list(range(7))
+    if any(row[7] for row in rows):
+        columns.append(7)
+    if include_workflows:
+        columns.append(8)
+    return columns
 
 
 class _CheckTable:
@@ -556,10 +611,13 @@ class _CheckTable:
 
 
 def _check_table(
-    entries: Sequence[tuple[CheckResult, bool, bool | None]],
+    entries: Sequence[
+        tuple[CheckResult, bool, bool | None, WorkflowResult | None]
+    ],
     rows: Sequence[Sequence[str]],
     headers: Sequence[str],
     console: Console,
+    columns: Sequence[int],
 ) -> _CheckTable:
     table = Table(
         box=CHECK_BOX,
@@ -571,11 +629,13 @@ def _check_table(
         expand=False,
     )
     for header in headers:
-        table.add_column(header, no_wrap=header == "Detail")
-    for index, ((result, listed, has_completion), row) in enumerate(
-        zip(entries, rows, strict=True)
-    ):
-        styles = _check_styles(result, listed, has_completion)[: len(headers)]
+        table.add_column(header, no_wrap=header in ("Detail", "Workflows"))
+    for index, (
+        (result, listed, has_completion, workflow),
+        row,
+    ) in enumerate(zip(entries, rows, strict=True)):
+        full_styles = _check_styles(result, listed, has_completion, workflow)
+        styles = [full_styles[column] for column in columns]
         table.add_row(
             *(
                 Text(cell, style=style)
@@ -595,15 +655,31 @@ def _check_table(
     return _CheckTable(table, CHECK_SECTION_STYLE)
 
 
+def _workflow_cell(workflow: WorkflowResult | None) -> str:
+    if workflow is None or workflow.state == "skipped":
+        return "-"
+    if workflow.state == "ok":
+        return "✓"
+    if workflow.state == "running":
+        return workflow.message or "running"
+    if workflow.state == "error":
+        return f"error: {workflow.message or 'unknown error'}"
+    return workflow.message or "failed"
+
+
 def _check_row(
-    result: CheckResult, listed: bool, has_completion: bool | None
-) -> tuple[str, str, str, str, str, str, str, str]:
+    result: CheckResult,
+    listed: bool,
+    has_completion: bool | None,
+    workflow: WorkflowResult | None = None,
+) -> tuple[str, str, str, str, str, str, str, str, str]:
     name = result.app.name
     local_dir = display_path(result.app.local_dir)
     project = "✓" if listed else "x"
     completion = (
         "-" if has_completion is None else ("✓" if has_completion else "x")
     )
+    workflow_cell = _workflow_cell(workflow)
     if result.state == "missing":
         return (
             name,
@@ -614,6 +690,7 @@ def _check_row(
             "-",
             "-",
             f"missing: {display_path(result.app.local_dir)}",
+            workflow_cell,
         )
     if result.state == "not-git":
         message = result.message or "not a git repository"
@@ -626,6 +703,7 @@ def _check_row(
             "-",
             "-",
             f"{message}: {display_path(result.app.local_dir)}",
+            workflow_cell,
         )
     if result.state == "error":
         return (
@@ -637,6 +715,7 @@ def _check_row(
             "-",
             "-",
             f"error: {result.message or 'unknown error'}",
+            workflow_cell,
         )
 
     changes = (
@@ -660,12 +739,35 @@ def _check_row(
     detail = (
         "" if result.upstream is not None else result.branch or "detached HEAD"
     )
-    return (name, local_dir, project, completion, changes, push, pull, detail)
+    return (
+        name,
+        local_dir,
+        project,
+        completion,
+        changes,
+        push,
+        pull,
+        detail,
+        workflow_cell,
+    )
+
+
+def _workflow_style(workflow: WorkflowResult | None) -> str:
+    if workflow is None or workflow.state == "skipped":
+        return "dim"
+    if workflow.state == "ok":
+        return "green"
+    if workflow.state == "running":
+        return "yellow"
+    return "red"
 
 
 def _check_styles(
-    result: CheckResult, listed: bool, has_completion: bool | None
-) -> tuple[str, str, str, str, str, str, str, str]:
+    result: CheckResult,
+    listed: bool,
+    has_completion: bool | None,
+    workflow: WorkflowResult | None = None,
+) -> tuple[str, str, str, str, str, str, str, str, str]:
     project = "green" if listed else "red"
     completion = (
         "dim"
@@ -674,6 +776,7 @@ def _check_styles(
         if has_completion
         else "red"
     )
+    workflow_style = _workflow_style(workflow)
     if result.state != "ok":
         return (
             "bold red",
@@ -684,6 +787,7 @@ def _check_styles(
             "dim",
             "dim",
             "red",
+            workflow_style,
         )
 
     changes = "green" if result.changes == 0 else "yellow"
@@ -702,6 +806,7 @@ def _check_styles(
         push,
         pull,
         "dim",
+        workflow_style,
     )
 
 

@@ -58,7 +58,7 @@ suite check cm tether
 
 | Command | Description |
 | --- | --- |
-| `suite check [APP ...] [--no-fetch] [--update-dot-project]` | Check applications for uncommitted changes, commits to pull, installed completions, and prompt-project registration. |
+| `suite check [APP ...] [--no-fetch] [--update-dot-project] [--workflows]` | Check applications for uncommitted changes, commits to pull, installed completions, prompt-project registration, and optionally GitHub Actions workflow status. |
 | `suite` | Check every application; same as `suite check`. |
 | `suite update` | Pull remote commits for clean applications, asking before each pull and offering `make install`. |
 | `suite add NAME PATH [-r/--remote URL] [--description TEXT] [--misc]` | Add an application whose checkout already exists at `PATH`. |
@@ -88,13 +88,15 @@ With `--color=auto`, `NO_COLOR` disables color and `FORCE_COLOR` forces it.
 ### `check`
 
 ```text
-suite check [APP ...] [--no-fetch] [--update-dot-project]
+suite check [APP ...] [--no-fetch] [--update-dot-project] [--workflows]
 ```
 
 - `APP ...`: check only these applications. Unknown names are an error.
 - `--no-fetch`: use cached remote state instead of running `git fetch`.
 - `--update-dot-project`: add missing applications to `~/.prompt-projects`
   before printing the table.
+- `--workflows`: check GitHub Actions workflow status with the `gh` CLI and add
+  a **Workflows** column to the table.
 
 Running `suite` without a command is the same as `suite check`.
 
@@ -105,7 +107,8 @@ header is omitted and the remaining columns are separated by a single tab, so
 each application is one line of tab-separated fields (for example
 `suite check | sort`, or `suite check | cut -f1,5-8`). When no row has a detail
 value, the Detail field is omitted and each line has seven fields instead of
-eight.
+eight. With `--workflows`, the Workflows field is always appended after
+Detail, giving eight fields instead of nine when Detail is omitted.
 
 For every application, `suite check`:
 
@@ -117,6 +120,9 @@ For every application, `suite check`:
    **commits to push**.
 5. Checks whether the app has a bash completion script installed.
 6. Checks whether the application is registered in `~/.prompt-projects`.
+7. With `--workflows`, checks the latest GitHub Actions run for each workflow
+   on the checkout's current branch, falling back to the repository's default
+   branch when the checkout is detached.
 
 The **Local dir** column shows the absolute path to the application's local
 checkout.
@@ -139,6 +145,19 @@ when the checkout is detached, and the reason an application is missing, is
 not a git repository, or could not be inspected. When every row is blank the
 column is omitted entirely.
 
+The **Workflows** column appears only with `--workflows`. It shows `✓` when
+every latest workflow run passed, a short failure message naming the failed
+workflow, job, step, and error line when something failed, the run status while
+a workflow is active, or `-` for misc entries, non-GitHub remotes, and
+repositories with no runs. Workflow checks use the application's configured
+GitHub remote and the `gh` CLI. If at least one application has a GitHub
+remote, `suite check --workflows` verifies that `gh` is installed and
+authenticated before checking anything; otherwise it exits `2` with a message
+telling you to run `gh auth login`. Workflow requests run in parallel with the
+git checks. Per-repository `gh` errors are shown in the column and as warnings,
+and all repositories are still checked before the command exits. Failures and
+workflow check errors make `check` exit `1` after the table is printed.
+
 Misc entries are grouped at the top of the list and separated from applications
 by the same rule used below the headers: the header rule is 50% grey and the
 group rule is 25% grey. Within each group, entries are sorted by name. Piped
@@ -146,8 +165,9 @@ output uses the same ordering.
 
 The table is colorized with [Rich](https://github.com/Textualize/rich): green
 for clean or up-to-date values, yellow for changes or commits to pull/push,
-red for unregistered projects, missing completions, and application problems,
-and dim for neutral details. Application names are bold bright white, and turn
+red for unregistered projects, missing completions, application problems, and
+failed or errored workflows, yellow for active workflows, and dim for neutral
+details. Application names are bold bright white, and turn
 red when the app has a problem. The rule below the headers is 50% grey. Colors
 are disabled automatically when output is not a terminal, along with the
 header.
@@ -240,8 +260,10 @@ Removes an application from the database. It does not delete the checkout.
 - `0`: success. `check` also exits `0` when every app was inspected
   successfully, even if there are uncommitted changes or commits to pull/push.
 - `1`: `check` found an app that is missing, is not a git repository, or cannot
-  be inspected. Ctrl-C also exits `1` without a traceback.
-- `2`: a configuration, usage, or command error.
+  be inspected; with `--workflows`, a workflow failed or could not be checked.
+  Ctrl-C also exits `1` without a traceback.
+- `2`: a configuration, usage, or command error, including using `--workflows`
+  when `gh` is missing or not authenticated.
 
 If a fetch fails, `suite` shows a warning and still reports the state it can
 read from the cached remote-tracking branch.
