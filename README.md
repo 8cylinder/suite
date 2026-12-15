@@ -146,17 +146,26 @@ not a git repository, or could not be inspected. When every row is blank the
 column is omitted entirely.
 
 The **Workflows** column appears only with `--workflows`. It shows `✓` when
-every latest workflow run passed, a short failure message naming the failed
-workflow, job, step, and error line when something failed, the run status while
-a workflow is active, or `-` for misc entries, non-GitHub remotes, and
-repositories with no runs. Workflow checks use the application's configured
-GitHub remote and the `gh` CLI. If at least one application has a GitHub
-remote, `suite check --workflows` verifies that `gh` is installed and
-authenticated before checking anything; otherwise it exits `2` with a message
-telling you to run `gh auth login`. Workflow requests run in parallel with the
-git checks. Per-repository `gh` errors are shown in the column and as warnings,
-and all repositories are still checked before the command exits. Failures and
-workflow check errors make `check` exit `1` after the table is printed.
+every latest workflow run passed, `x` when a workflow failed or could not be
+checked, and `-` for misc entries, non-GitHub remotes, repositories with no
+runs, and workflows still running. Workflow checks use the application's
+configured GitHub remote and the `gh` CLI.
+
+After the table, `suite check --workflows` prints a **Workflow issues** section
+for each application with failed workflows or check errors. Each entry names
+the application and repository, describes every failed workflow with its
+failed job and step plus a longer error excerpt, links the run, and shows how
+to inspect the logs (`gh run view RUN --repo OWNER/REPO --log-failed`), rerun
+the workflow (`gh run rerun RUN --repo OWNER/REPO`), or authenticate and check
+the repository again for `gh` errors. Piped output writes this section to
+stderr so the tab-separated rows stay clean.
+
+If at least one application has a GitHub remote, `suite check --workflows`
+verifies that `gh` is installed and authenticated before checking anything;
+otherwise it exits `2` with a message telling you to run `gh auth login`.
+Workflow requests run in parallel with the git checks. All repositories are
+checked before the command exits, and failures or workflow check errors make
+`check` exit `1` after the table and issue details are printed.
 
 Misc entries are grouped at the top of the list and separated from applications
 by the same rule used below the headers: the header rule is 50% grey and the

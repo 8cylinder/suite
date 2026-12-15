@@ -40,11 +40,21 @@ class CheckResult:
 
 
 @dataclass(frozen=True, slots=True)
+class WorkflowIssue:
+    """A failed workflow run or an error checking a repository."""
+
+    summary: str
+    run_id: str | None = None
+    url: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class WorkflowResult:
     """The status of one application's latest GitHub workflow runs."""
 
     state: WorkflowState = "skipped"
-    message: str = ""
+    repo: str | None = None
+    issues: tuple[WorkflowIssue, ...] = ()
 
     @property
     def has_problem(self) -> bool:

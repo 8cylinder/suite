@@ -8,11 +8,11 @@ from typing import Any, cast
 from urllib.parse import urlsplit
 
 from .errors import SuiteError
-from .models import App, WorkflowResult
+from .models import App, WorkflowIssue, WorkflowResult
 
 GH_TIMEOUT = 30
 GH_LOG_TIMEOUT = 60
-MAX_MESSAGE = 80
+MAX_DETAIL = 400
 
 _FAILED_CONCLUSIONS = frozenset(
     {"failure", "timed_out", "startup_failure", "action_required"}
@@ -101,7 +101,13 @@ def check_workflows(app: App, *, branch: str | None = None) -> WorkflowResult:
     try:
         return _check_workflows(repo, branch=branch)
     except _GhError as exc:
-        return WorkflowResult(state="error", message=str(exc))
+        return WorkflowResult(
+            state="error",
+            repo=repo,
+            issues=(
+                WorkflowIssue(summary=f"could not check workflows: {exc}"),
+            ),
+        )
 
 
 def _check_workflows(repo: str, *, branch: str | None) -> WorkflowResult:
@@ -123,7 +129,7 @@ def _check_workflows(repo: str, *, branch: str | None) -> WorkflowResult:
     )
     latest = _latest_runs(payload)
     if not latest:
-        return WorkflowResult()
+        return WorkflowResult(repo=repo)
 
     failed: list[tuple[str, Mapping[str, Any]]] = []
     running: list[str] = []
@@ -137,23 +143,13 @@ def _check_workflows(repo: str, *, branch: str | None) -> WorkflowResult:
             running.append(status)
 
     if failed:
-        name, run = failed[0]
-        message = _failure_reason(repo, name, run)
-        more = len(failed) - 1
-        if more:
-            suffix = f" (+{more} more)"
-            message = _shorten(message, MAX_MESSAGE - len(suffix)) + suffix
-        else:
-            message = _shorten(message)
-        return WorkflowResult(state="failed", message=message)
+        issues = tuple(_failure_issue(repo, name, run) for name, run in failed)
+        return WorkflowResult(state="failed", repo=repo, issues=issues)
 
     if running:
-        status = running[0].replace("_", " ")
-        more = len(running) - 1
-        message = status if not more else f"{status} (+{more} more)"
-        return WorkflowResult(state="running", message=message)
+        return WorkflowResult(state="running", repo=repo)
 
-    return WorkflowResult(state="ok")
+    return WorkflowResult(state="ok", repo=repo)
 
 
 def _latest_runs(payload: object) -> dict[str, Mapping[str, Any]]:
@@ -183,19 +179,27 @@ def _default_branch(repo: str) -> str:
     raise _GhError("could not determine the default branch")
 
 
-def _failure_reason(repo: str, workflow: str, run: Mapping[str, Any]) -> str:
+def _failure_issue(
+    repo: str, workflow: str, run: Mapping[str, Any]
+) -> WorkflowIssue:
     run_id = str(run.get("databaseId") or "")
+    url = str(run.get("url") or "")
     conclusion = str(run.get("conclusion") or "failed").lower()
-    message = workflow
     failed_step = _failed_step(repo, run_id)
     if failed_step:
-        message = f"{workflow}: {failed_step}"
+        message = f"{workflow} failed in {failed_step}"
     elif conclusion != "failure":
-        message = f"{workflow}: {conclusion.replace('_', ' ')}"
+        message = f"{workflow} failed ({conclusion.replace('_', ' ')})"
+    else:
+        message = f"{workflow} failed"
     excerpt = _failure_log_line(repo, run_id)
     if excerpt:
-        message = f"{message} — {excerpt}"
-    return message
+        message = f"{message}: {excerpt}"
+    return WorkflowIssue(
+        summary=_shorten(message, MAX_DETAIL),
+        run_id=run_id or None,
+        url=url or None,
+    )
 
 
 def _failed_step(repo: str, run_id: str) -> str | None:
@@ -281,7 +285,7 @@ def _error_line(output: str) -> str | None:
     return re.sub(r"\s+", " ", chosen).strip()
 
 
-def _shorten(text: str, limit: int = MAX_MESSAGE) -> str:
+def _shorten(text: str, limit: int = MAX_DETAIL) -> str:
     cleaned = re.sub(r"\s+", " ", text).strip()
     if len(cleaned) <= limit:
         return cleaned

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from importlib.metadata import version as package_version
@@ -440,20 +440,15 @@ def _cmd_check(
         for row in visible_rows:
             click.echo("\t".join(row))
 
+    if workflows:
+        _report_workflow_issues(out, err, results, workflow_results, tty=tty)
+
     for result in results:
         if result.fetch_error:
             err.print(
                 "[yellow]warning:[/yellow] "
                 f"{escape(result.app.name)}: "
                 f"{escape(result.fetch_error)}",
-                soft_wrap=True,
-            )
-        workflow = workflow_results.get(result.app.name)
-        if workflow is not None and workflow.state == "error":
-            err.print(
-                "[yellow]warning:[/yellow] "
-                f"{escape(result.app.name)}: "
-                f"{escape(workflow.message)}",
                 soft_wrap=True,
             )
 
@@ -570,6 +565,66 @@ def _check_all(
         return list(pool.map(run, apps))
 
 
+def _report_workflow_issues(
+    out: Console,
+    err: Console,
+    results: Sequence[CheckResult],
+    workflow_results: Mapping[str, WorkflowResult],
+    *,
+    tty: bool,
+) -> None:
+    """Print details and fix guidance for repositories with workflow issues."""
+    issues = [
+        (result, workflow_results[result.app.name])
+        for result in results
+        if result.app.name in workflow_results
+        and workflow_results[result.app.name].issues
+    ]
+    if not issues:
+        return
+
+    console = out if tty else err
+    soft_wrap = not tty
+    console.print("[bold]Workflow issues[/bold]", soft_wrap=soft_wrap)
+    for result, workflow in issues:
+        repo = workflow.repo or result.app.remote or "unknown repository"
+        console.print(
+            f"[bold]{escape(result.app.name)}[/bold] ({escape(repo)})",
+            soft_wrap=soft_wrap,
+        )
+        for issue in workflow.issues:
+            console.print(f"  {escape(issue.summary)}", soft_wrap=soft_wrap)
+            if issue.url:
+                console.print(
+                    f"  Run: {escape(issue.url)}", soft_wrap=soft_wrap
+                )
+            if issue.run_id and workflow.repo:
+                run = escape(issue.run_id)
+                repo_arg = escape(workflow.repo)
+                console.print(
+                    "  Inspect logs: "
+                    f"`gh run view {run} --repo {repo_arg} --log-failed`",
+                    soft_wrap=soft_wrap,
+                )
+                console.print(
+                    "  Fix the failing step locally and push, or rerun: "
+                    f"`gh run rerun {run} --repo {repo_arg}`",
+                    soft_wrap=soft_wrap,
+                )
+            elif workflow.state == "error":
+                console.print(
+                    "  Run `gh auth login`, confirm the repository is "
+                    "accessible, then rerun `suite check --workflows`.",
+                    soft_wrap=soft_wrap,
+                )
+            else:
+                console.print(
+                    "  Fix the failing step locally and push the fix, then "
+                    "rerun `suite check --workflows`.",
+                    soft_wrap=soft_wrap,
+                )
+
+
 def _column_indices(
     rows: Sequence[tuple[str, ...]], *, include_workflows: bool
 ) -> list[int]:
@@ -656,15 +711,11 @@ def _check_table(
 
 
 def _workflow_cell(workflow: WorkflowResult | None) -> str:
-    if workflow is None or workflow.state == "skipped":
+    if workflow is None or workflow.state in ("skipped", "running"):
         return "-"
     if workflow.state == "ok":
         return "✓"
-    if workflow.state == "running":
-        return workflow.message or "running"
-    if workflow.state == "error":
-        return f"error: {workflow.message or 'unknown error'}"
-    return workflow.message or "failed"
+    return "x"
 
 
 def _check_row(
@@ -753,12 +804,10 @@ def _check_row(
 
 
 def _workflow_style(workflow: WorkflowResult | None) -> str:
-    if workflow is None or workflow.state == "skipped":
+    if workflow is None or workflow.state in ("skipped", "running"):
         return "dim"
     if workflow.state == "ok":
         return "green"
-    if workflow.state == "running":
-        return "yellow"
     return "red"
 
 

@@ -145,7 +145,8 @@ def test_check_workflows_reports_ok(
     monkeypatch.setattr(workflows, "_gh", fake_gh)
     result = check_workflows(_app(), branch="main")
     assert result.state == "ok"
-    assert result.message == ""
+    assert result.repo == "owner/repo"
+    assert result.issues == ()
 
 
 def test_check_workflows_no_runs_is_skipped(
@@ -194,6 +195,7 @@ def test_check_workflows_reports_failure_reason(
             "status": "completed",
             "databaseId": 42,
             "createdAt": "2026-01-01T00:00:00Z",
+            "url": "https://github.com/owner/repo/actions/runs/42",
         }
     ]
     jobs = {
@@ -228,7 +230,13 @@ def test_check_workflows_reports_failure_reason(
     result = check_workflows(_app(), branch="main")
     assert result.state == "failed"
     assert result.has_problem
-    assert result.message == ("CI: test / pytest — AssertionError: expected 1")
+    assert len(result.issues) == 1
+    issue = result.issues[0]
+    assert issue.summary == (
+        "CI failed in test / pytest: AssertionError: expected 1"
+    )
+    assert issue.run_id == "42"
+    assert issue.url == "https://github.com/owner/repo/actions/runs/42"
 
 
 def test_check_workflows_counts_multiple_failures(
@@ -263,7 +271,10 @@ def test_check_workflows_counts_multiple_failures(
     monkeypatch.setattr(workflows, "_gh", fake_gh)
     result = check_workflows(_app(), branch="main")
     assert result.state == "failed"
-    assert result.message == "Lint (+1 more)"
+    assert [issue.summary for issue in result.issues] == [
+        "Lint failed",
+        "Test failed (timed out)",
+    ]
 
 
 def test_check_workflows_reports_running(
@@ -283,7 +294,7 @@ def test_check_workflows_reports_running(
     )
     result = check_workflows(_app(), branch="main")
     assert result.state == "running"
-    assert result.message == "in progress"
+    assert result.issues == ()
 
 
 def test_check_workflows_reports_gh_error(
@@ -295,14 +306,17 @@ def test_check_workflows_reports_gh_error(
     monkeypatch.setattr(workflows, "_gh", fail)
     result = check_workflows(_app(), branch="main")
     assert result.state == "error"
-    assert result.message == "network unavailable"
+    assert result.repo == "owner/repo"
+    assert result.issues[0].summary == (
+        "could not check workflows: network unavailable"
+    )
     assert result.has_problem
 
 
 def test_check_workflows_truncates_long_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    long_line = "error: " + "x" * 200
+    long_line = "error: " + "x" * 500
     runs = [
         {
             "workflowName": "CI",
@@ -323,8 +337,8 @@ def test_check_workflows_truncates_long_message(
     monkeypatch.setattr(workflows, "_gh", fake_gh)
     result = check_workflows(_app(), branch="main")
     assert result.state == "failed"
-    assert len(result.message) <= workflows.MAX_MESSAGE
-    assert result.message.endswith("...")
+    assert len(result.issues[0].summary) <= workflows.MAX_DETAIL
+    assert result.issues[0].summary.endswith("...")
 
 
 def test_gh_wraps_subprocess_errors(
@@ -402,9 +416,15 @@ def test_failure_reason_uses_conclusion_without_step(
     monkeypatch.setattr(
         workflows, "_failure_log_line", lambda repo, run_id: None
     )
-    reason = workflows._failure_reason(
+    issue = workflows._failure_issue(
         "owner/repo",
         "CI",
-        {"databaseId": 1, "conclusion": "startup_failure"},
+        {
+            "databaseId": 1,
+            "conclusion": "startup_failure",
+            "url": "https://github.com/owner/repo/actions/runs/1",
+        },
     )
-    assert reason == "CI: startup failure"
+    assert issue.summary == "CI failed (startup failure)"
+    assert issue.run_id == "1"
+    assert issue.url == "https://github.com/owner/repo/actions/runs/1"

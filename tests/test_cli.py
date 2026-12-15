@@ -14,7 +14,7 @@ import pytest
 from suite import cli
 from suite.cli import main
 from suite.errors import SuiteError
-from suite.models import App, CheckResult, WorkflowResult
+from suite.models import App, CheckResult, WorkflowIssue, WorkflowResult
 
 
 @pytest.fixture
@@ -2090,9 +2090,17 @@ def test_check_workflows_checks_all_before_exit(
         checked.append(app.name)
         if app.name == "alpha":
             return WorkflowResult(
-                state="failed", message="CI: test / pytest — boom"
+                state="failed",
+                repo="owner/alpha",
+                issues=(
+                    WorkflowIssue(
+                        summary="CI failed in test / pytest: boom",
+                        run_id="42",
+                        url="https://github.com/owner/alpha/actions/runs/42",
+                    ),
+                ),
             )
-        return WorkflowResult(state="ok")
+        return WorkflowResult(state="ok", repo="owner/zeta")
 
     monkeypatch.setattr(cli, "check_app", fake_check_app)
     monkeypatch.setattr(cli, "check_workflows", fake_check_workflows)
@@ -2102,13 +2110,20 @@ def test_check_workflows_checks_all_before_exit(
 
     assert main(["check", "--no-fetch", "--workflows"]) == 1
 
-    out = capsys.readouterr().out
+    captured = capsys.readouterr()
+    lines = captured.out.splitlines()
     assert checked == ["alpha", "zeta"]
-    lines = out.splitlines()
     assert [line.split("\t")[0] for line in lines] == ["alpha", "zeta"]
-    assert lines[0].split("\t")[-1] == "CI: test / pytest — boom"
+    assert lines[0].split("\t")[-1] == "x"
     assert lines[1].split("\t")[-1] == "✓"
     assert len(lines[0].split("\t")) == 8
+    assert "Workflow issues" in captured.err
+    assert "alpha (owner/alpha)" in captured.err
+    assert "CI failed in test / pytest: boom" in captured.err
+    assert "https://github.com/owner/alpha/actions/runs/42" in captured.err
+    assert "gh run view 42 --repo owner/alpha --log-failed" in captured.err
+    assert "gh run rerun 42 --repo owner/alpha" in captured.err
+    assert "zeta" not in captured.err
 
 
 def test_check_workflows_requires_gh_authentication(
@@ -2182,7 +2197,7 @@ def test_check_workflows_skips_preflight_when_no_github_apps(
     assert all(row[-1] == "-" for row in fields)
 
 
-def test_check_workflows_reports_error_warning(
+def test_check_workflows_reports_error_issue(
     config_file: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2200,7 +2215,13 @@ def test_check_workflows_reports_error_warning(
         cli,
         "check_workflows",
         lambda app, *, branch=None: WorkflowResult(
-            state="error", message="network unavailable"
+            state="error",
+            repo="owner/one",
+            issues=(
+                WorkflowIssue(
+                    summary="could not check workflows: network unavailable"
+                ),
+            ),
         ),
     )
     monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
@@ -2210,10 +2231,56 @@ def test_check_workflows_reports_error_warning(
     assert main(["check", "--no-fetch", "--workflows"]) == 1
 
     captured = capsys.readouterr()
-    assert captured.out.splitlines()[0].split("\t")[-1] == (
-        "error: network unavailable"
+    assert captured.out.splitlines()[0].split("\t")[-1] == "x"
+    assert "one (owner/one)" in captured.err
+    assert "could not check workflows: network unavailable" in captured.err
+    assert "gh auth login" in captured.err
+
+
+def test_check_workflows_prints_issue_details_after_table(
+    config_file: Path,
+    tty_output: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _add_github_app(tmp_path, "one")
+    monkeypatch.setattr(
+        cli,
+        "check_app",
+        lambda app, *, fetch=True: CheckResult(
+            app=app, upstream="origin/main", branch="main"
+        ),
     )
-    assert "warning: one: network unavailable" in captured.err
+    monkeypatch.setattr(
+        cli,
+        "check_workflows",
+        lambda app, *, branch=None: WorkflowResult(
+            state="failed",
+            repo="owner/one",
+            issues=(
+                WorkflowIssue(
+                    summary="CI failed in test / pytest: boom",
+                    run_id="42",
+                    url="https://github.com/owner/one/actions/runs/42",
+                ),
+            ),
+        ),
+    )
+    monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
+    capsys.readouterr()
+
+    assert main(["check", "--no-fetch", "--workflows"]) == 1
+
+    captured = capsys.readouterr()
+    assert _table_fields(captured.out, "one")[-1] == "x"
+    assert captured.err == ""
+    table_pos = captured.out.index("Workflows")
+    issues_pos = captured.out.index("Workflow issues")
+    assert issues_pos > table_pos
+    assert "one (owner/one)" in captured.out
+    assert "CI failed in test / pytest: boom" in captured.out
+    assert "Inspect logs: `gh run view 42 --repo owner/one" in captured.out
 
 
 def test_check_workflow_cells_cover_states(
@@ -2224,7 +2291,7 @@ def test_check_workflow_cells_cover_states(
 ) -> None:
     states = {
         "alpha": WorkflowResult(state="ok"),
-        "beta": WorkflowResult(state="running", message="queued"),
+        "beta": WorkflowResult(state="running"),
         "gamma": WorkflowResult(state="error"),
         "delta": WorkflowResult(state="failed"),
     }
@@ -2253,7 +2320,7 @@ def test_check_workflow_cells_cover_states(
     }
     assert rows == {
         "alpha": "✓",
-        "beta": "queued",
-        "delta": "failed",
-        "gamma": "error: unknown error",
+        "beta": "-",
+        "delta": "x",
+        "gamma": "x",
     }
