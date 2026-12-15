@@ -128,15 +128,19 @@ def test_check_private(monkeypatch: pytest.MonkeyPatch) -> None:
         raise AssertionError("gh should not be called")
 
     monkeypatch.setattr(workflows, "_gh", unexpected)
-    assert check_private(_app(kind="misc")) is False
     assert check_private(_app(remote="git@example.com:a/b.git")) is False
     assert check_private(_app(remote=None)) is False
+    assert (
+        check_private(_app(kind="misc", remote="git@example.com:a/b.git"))
+        is False
+    )
 
     def private(*args: str, timeout: int = 30) -> str:
         return json.dumps({"isPrivate": True})
 
     monkeypatch.setattr(workflows, "_gh", private)
     assert check_private(_app()) is True
+    assert check_private(_app(kind="misc")) is True
 
     def malformed(*args: str, timeout: int = 30) -> str:
         return json.dumps([])
@@ -225,37 +229,7 @@ def test_check_workflows_fallback_to_default_branch(
     monkeypatch.setattr(workflows, "_gh", fake_gh)
     result = check_workflows(_app(), branch=None)
     assert result.state == "ok"
-    assert result.private is False
     assert calls[0][:2] == ("repo", "view")
-
-
-def test_check_workflows_reports_private_repo(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def fake_gh(*args: str, timeout: int = 30) -> str:
-        if args[:2] == ("repo", "view"):
-            return json.dumps(
-                {
-                    "isPrivate": True,
-                    "defaultBranchRef": {"name": "main"},
-                }
-            )
-        return json.dumps(
-            [
-                {
-                    "workflowName": "CI",
-                    "conclusion": "success",
-                    "status": "completed",
-                    "databaseId": 1,
-                    "createdAt": "2026-01-01T00:00:00Z",
-                }
-            ]
-        )
-
-    monkeypatch.setattr(workflows, "_gh", fake_gh)
-    result = check_workflows(_app(), branch="main")
-    assert result.state == "ok"
-    assert result.private is True
 
 
 def test_check_workflows_reports_failure_details(

@@ -2105,6 +2105,7 @@ def test_check_workflows_checks_all_before_exit(
     monkeypatch.setattr(cli, "check_app", fake_check_app)
     monkeypatch.setattr(cli, "check_workflows", fake_check_workflows)
     monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
+    monkeypatch.setattr(cli, "check_private", lambda app: False)
     monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
     capsys.readouterr()
 
@@ -2112,7 +2113,7 @@ def test_check_workflows_checks_all_before_exit(
 
     captured = capsys.readouterr()
     lines = captured.out.splitlines()
-    assert checked == ["alpha", "zeta"]
+    assert sorted(checked) == ["alpha", "zeta"]
     assert [line.split("\t")[0] for line in lines] == ["alpha", "zeta"]
     assert lines[0].split("\t")[-1] == "x"
     assert lines[1].split("\t")[-1] == "✓"
@@ -2225,6 +2226,7 @@ def test_check_workflows_reports_error_issue(
         ),
     )
     monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
+    monkeypatch.setattr(cli, "check_private", lambda app: False)
     monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
     capsys.readouterr()
 
@@ -2272,6 +2274,7 @@ def test_check_workflows_prints_issue_details_after_table(
         ),
     )
     monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
+    monkeypatch.setattr(cli, "check_private", lambda app: False)
     capsys.readouterr()
 
     assert main(["check", "--no-fetch", "--workflows"]) == 1
@@ -2315,6 +2318,7 @@ def test_check_workflow_cells_cover_states(
         cli, "check_workflows", lambda app, *, branch=None: states[app.name]
     )
     monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
+    monkeypatch.setattr(cli, "check_private", lambda app: False)
     monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
     capsys.readouterr()
 
@@ -2363,6 +2367,11 @@ def test_check_workflows_marks_private_repo_with_red_diamond(
         ),
     )
     monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
+    monkeypatch.setattr(
+        cli,
+        "check_private",
+        lambda app: app.name == "dotfig-store",
+    )
     capsys.readouterr()
 
     assert (
@@ -2384,8 +2393,8 @@ def test_check_workflows_marks_private_repo_when_piped(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    for name in ("dotfig-store", "public-app"):
-        _add_github_app(tmp_path, name)
+    _add_github_app(tmp_path, "dotfig-store", kind="misc")
+    _add_github_app(tmp_path, "public-app")
 
     monkeypatch.setattr(
         cli,
@@ -2400,10 +2409,14 @@ def test_check_workflows_marks_private_repo_when_piped(
         lambda app, *, branch=None: WorkflowResult(
             state="ok",
             repo=f"8cylinder/{app.name}",
-            private=app.name == "dotfig-store",
         ),
     )
     monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
+    monkeypatch.setattr(
+        cli,
+        "check_private",
+        lambda app: app.name == "dotfig-store",
+    )
     monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
     capsys.readouterr()
 
@@ -2421,7 +2434,7 @@ def test_plain_check_marks_private_github_repo(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _add_github_app(tmp_path, "dotfig-store")
+    _add_github_app(tmp_path, "dotfig-store", kind="misc")
 
     monkeypatch.setattr(
         cli,

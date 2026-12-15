@@ -4,7 +4,7 @@ import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.metadata import version as package_version
 from pathlib import Path
 from typing import Any
@@ -557,10 +557,12 @@ def _check_all(
 
     def run(app: App) -> tuple[CheckResult, WorkflowResult | None]:
         result = check_app(app, fetch=fetch)
+        private = check_private(app)
         if not workflows:
-            return result, WorkflowResult(private=check_private(app))
+            return result, WorkflowResult(private=private)
         branch = result.branch if result.state == "ok" else None
-        return result, check_workflows(app, branch=branch)
+        workflow = check_workflows(app, branch=branch)
+        return result, replace(workflow, private=private)
 
     with ThreadPoolExecutor(max_workers=len(apps)) as pool:
         return list(pool.map(run, apps))
