@@ -594,6 +594,8 @@ def _report_workflow_issues(
         )
         for issue in workflow.issues:
             console.print(f"  {escape(issue.summary)}", soft_wrap=soft_wrap)
+            for detail in issue.details:
+                console.print(f"    {escape(detail)}", soft_wrap=soft_wrap)
             if issue.url:
                 console.print(
                     f"  Run: {escape(issue.url)}", soft_wrap=soft_wrap

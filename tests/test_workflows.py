@@ -185,7 +185,7 @@ def test_check_workflows_fallback_to_default_branch(
     assert calls[0][:2] == ("repo", "view")
 
 
-def test_check_workflows_reports_failure_reason(
+def test_check_workflows_reports_failure_details(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     runs = [
@@ -203,6 +203,9 @@ def test_check_workflows_reports_failure_reason(
             {
                 "name": "test",
                 "conclusion": "failure",
+                "check_run_url": (
+                    "https://api.github.com/repos/owner/repo/check-runs/9001"
+                ),
                 "steps": [
                     {"name": "checkout", "conclusion": "success"},
                     {"name": "pytest", "conclusion": "failure"},
@@ -210,18 +213,39 @@ def test_check_workflows_reports_failure_reason(
             }
         ]
     }
+    annotations = [
+        {
+            "annotation_level": "failure",
+            "title": "pytest",
+            "message": "tests/test_api.py failed: expected 1",
+            "path": "tests/test_api.py",
+            "start_line": 12,
+        },
+        {
+            "annotation_level": "notice",
+            "message": "ignored notice",
+        },
+        {
+            "annotation_level": "failure",
+            "message": "Process completed with exit code 1.",
+        },
+    ]
     log = (
-        "test\tpytest\t2026-01-01T00:00:00.000Z ##[error]"
-        "AssertionError: expected 1\n"
+        "test\tpytest\t2026-01-01T00:00:00.000Z "
+        "##[error]AssertionError: expected 1\n"
         "test\tpytest\t2026-01-01T00:00:00.000Z ##[error]"
         "Process completed with exit code 1.\n"
     )
+    calls: list[tuple[str, ...]] = []
 
     def fake_gh(*args: str, timeout: int = 30) -> str:
+        calls.append(args)
         if args[:2] == ("run", "list"):
             return json.dumps(runs)
-        if "jobs" in args:
+        if any("actions/runs/42/jobs" in arg for arg in args):
             return json.dumps(jobs)
+        if any("check-runs/9001/annotations" in arg for arg in args):
+            return json.dumps(annotations)
         if "--log-failed" in args:
             return log
         raise AssertionError(args)
@@ -232,11 +256,149 @@ def test_check_workflows_reports_failure_reason(
     assert result.has_problem
     assert len(result.issues) == 1
     issue = result.issues[0]
-    assert issue.summary == (
-        "CI failed in test / pytest: AssertionError: expected 1"
+    assert issue.summary == "CI failed in test / pytest"
+    assert issue.details == (
+        "pytest: tests/test_api.py failed: expected 1 (tests/test_api.py:12)",
+        "AssertionError: expected 1",
     )
     assert issue.run_id == "42"
     assert issue.url == "https://github.com/owner/repo/actions/runs/42"
+    assert any(
+        "check-runs/9001/annotations" in arg for call in calls for arg in call
+    )
+
+
+def test_check_workflows_extracts_traceback_details(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runs = [
+        {
+            "workflowName": "CI",
+            "conclusion": "failure",
+            "status": "completed",
+            "databaseId": 42,
+            "createdAt": "2026-01-01T00:00:00Z",
+        }
+    ]
+    log = (
+        "test\tpytest\t2026-01-01T00:00:00Z "
+        "Traceback (most recent call last):\n"
+        "test\tpytest\t2026-01-01T00:00:00Z "
+        '  File "app.py", line 3, in <module>\n'
+        "test\tpytest\t2026-01-01T00:00:00Z     assert value == 1\n"
+        "test\tpytest\t2026-01-01T00:00:00Z ValueError: bad value\n"
+        "test\tpytest\t2026-01-01T00:00:00Z "
+        "##[error]Process completed with exit code 1.\n"
+    )
+
+    def fake_gh(*args: str, timeout: int = 30) -> str:
+        if args[:2] == ("run", "list"):
+            return json.dumps(runs)
+        if any("actions/runs/42/jobs" in arg for arg in args):
+            return json.dumps(
+                {
+                    "jobs": [
+                        {
+                            "name": "test",
+                            "conclusion": "failure",
+                            "steps": [
+                                {"name": "pytest", "conclusion": "failure"}
+                            ],
+                        }
+                    ]
+                }
+            )
+        if "--log-failed" in args:
+            return log
+        raise AssertionError(args)
+
+    monkeypatch.setattr(workflows, "_gh", fake_gh)
+    result = check_workflows(_app(), branch="main")
+    issue = result.issues[0]
+    assert issue.summary == "CI failed in test / pytest"
+    assert issue.details == (
+        "Traceback (most recent call last):",
+        "ValueError: bad value",
+    )
+
+
+def test_check_workflows_uses_tail_when_no_error_keywords(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runs = [
+        {
+            "workflowName": "CI",
+            "conclusion": "failure",
+            "status": "completed",
+            "databaseId": 42,
+            "createdAt": "2026-01-01T00:00:00Z",
+        }
+    ]
+    log = (
+        "test\tbuild\t2026-01-01T00:00:00Z compiling sources\n"
+        "test\tbuild\t2026-01-01T00:00:00Z undefined symbol foo\n"
+        "test\tbuild\t2026-01-01T00:00:00Z "
+        "##[error]Process completed with exit code 1.\n"
+    )
+
+    def fake_gh(*args: str, timeout: int = 30) -> str:
+        if args[:2] == ("run", "list"):
+            return json.dumps(runs)
+        if any("actions/runs/42/jobs" in arg for arg in args):
+            return json.dumps({"jobs": []})
+        if "--log-failed" in args:
+            return log
+        raise AssertionError(args)
+
+    monkeypatch.setattr(workflows, "_gh", fake_gh)
+    result = check_workflows(_app(), branch="main")
+    assert result.issues[0].details == (
+        "compiling sources",
+        "undefined symbol foo",
+    )
+
+
+def test_check_workflows_falls_back_when_annotations_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runs = [
+        {
+            "workflowName": "CI",
+            "conclusion": "failure",
+            "status": "completed",
+            "databaseId": 42,
+            "createdAt": "2026-01-01T00:00:00Z",
+        }
+    ]
+
+    def fake_gh(*args: str, timeout: int = 30) -> str:
+        if args[:2] == ("run", "list"):
+            return json.dumps(runs)
+        if any("actions/runs/42/jobs" in arg for arg in args):
+            return json.dumps(
+                {
+                    "jobs": [
+                        {
+                            "name": "test",
+                            "conclusion": "failure",
+                            "check_run_url": (
+                                "https://api.github.com/repos/"
+                                "owner/repo/check-runs/9001"
+                            ),
+                        }
+                    ]
+                }
+            )
+        if any("annotations" in arg for arg in args):
+            raise workflows._GhError("forbidden")
+        if "--log-failed" in args:
+            return "test\tpytest\t2026-01-01T00:00:00Z error: log failure\n"
+        raise AssertionError(args)
+
+    monkeypatch.setattr(workflows, "_gh", fake_gh)
+    result = check_workflows(_app(), branch="main")
+    assert result.issues[0].summary == "CI failed in test"
+    assert result.issues[0].details == ("error: log failure",)
 
 
 def test_check_workflows_counts_multiple_failures(
@@ -262,7 +424,7 @@ def test_check_workflows_counts_multiple_failures(
     def fake_gh(*args: str, timeout: int = 30) -> str:
         if args[:2] == ("run", "list"):
             return json.dumps(runs)
-        if "jobs" in args:
+        if any("actions/runs" in arg for arg in args):
             return json.dumps({"jobs": []})
         if "--log-failed" in args:
             return ""
@@ -297,23 +459,42 @@ def test_check_workflows_reports_running(
     assert result.issues == ()
 
 
-def test_check_workflows_reports_gh_error(
+def test_check_workflows_reports_multiline_gh_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def fail(*args: str, timeout: int = 30) -> str:
-        raise workflows._GhError("network unavailable")
+        raise workflows._GhError(
+            "HTTP 403: Resource not accessible\nTry gh auth login"
+        )
 
     monkeypatch.setattr(workflows, "_gh", fail)
     result = check_workflows(_app(), branch="main")
     assert result.state == "error"
     assert result.repo == "owner/repo"
     assert result.issues[0].summary == (
-        "could not check workflows: network unavailable"
+        "could not check workflows: HTTP 403: Resource not accessible"
     )
+    assert result.issues[0].details == ("Try gh auth login",)
     assert result.has_problem
 
 
-def test_check_workflows_truncates_long_message(
+def test_cap_details_truncates_and_limits() -> None:
+    details = workflows._cap_details(
+        [f"error {index}: " + "x" * 500 for index in range(8)]
+    )
+    assert len(details) == workflows.MAX_DETAIL_LINES
+    assert all(len(detail) <= workflows.MAX_LINE_DETAIL for detail in details)
+    assert all(detail.endswith("...") for detail in details)
+    assert sum(len(detail) for detail in details) <= workflows.MAX_DETAIL
+
+    long_details = workflows._cap_details(["y" * 500, "z" * 500])
+    assert len(long_details) == 2
+    assert all(
+        len(detail) == workflows.MAX_LINE_DETAIL for detail in long_details
+    )
+
+
+def test_check_workflows_truncates_long_log_detail(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     long_line = "error: " + "x" * 500
@@ -330,15 +511,16 @@ def test_check_workflows_truncates_long_message(
     def fake_gh(*args: str, timeout: int = 30) -> str:
         if args[:2] == ("run", "list"):
             return json.dumps(runs)
-        if "jobs" in args:
+        if any("actions/runs" in arg for arg in args):
             return json.dumps({"jobs": []})
         return long_line
 
     monkeypatch.setattr(workflows, "_gh", fake_gh)
     result = check_workflows(_app(), branch="main")
     assert result.state == "failed"
-    assert len(result.issues[0].summary) <= workflows.MAX_DETAIL
-    assert result.issues[0].summary.endswith("...")
+    detail = result.issues[0].details[0]
+    assert len(detail) <= workflows.MAX_LINE_DETAIL
+    assert detail.endswith("...")
 
 
 def test_gh_wraps_subprocess_errors(
@@ -359,15 +541,26 @@ def test_gh_wraps_subprocess_errors(
         workflows._gh("run", "list")
 
 
-def test_gh_reports_stderr_and_invalid_json(
+def test_gh_reports_multiline_stderr_and_invalid_json(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
         workflows.subprocess,
         "run",
-        lambda *args, **kwargs: _result(1, stderr="boom\nmore"),
+        lambda *args, **kwargs: _result(
+            1, stderr="HTTP 403: denied\nmore detail\n"
+        ),
     )
-    with pytest.raises(workflows._GhError, match="boom"):
+    with pytest.raises(workflows._GhError) as exc_info:
+        workflows._gh("run", "list")
+    assert str(exc_info.value) == "HTTP 403: denied\nmore detail"
+
+    monkeypatch.setattr(
+        workflows.subprocess,
+        "run",
+        lambda *args, **kwargs: _result(3),
+    )
+    with pytest.raises(workflows._GhError, match="exited with status 3"):
         workflows._gh("run", "list")
 
     monkeypatch.setattr(
@@ -379,42 +572,101 @@ def test_gh_reports_stderr_and_invalid_json(
         workflows._gh_json("run", "list")
 
 
-def test_error_line_prefers_forced_errors() -> None:
+def test_log_details_prioritizes_forced_errors() -> None:
     output = (
         "job\tstep\t2026-01-01T00:00:00Z Error: something went wrong\n"
         "job\tstep\t2026-01-01T00:00:00Z \x1b[31m##[error]real failure\x1b[0m\n"
         "job\tstep\t2026-01-01T00:00:00Z ##[error]"
         "Process completed with exit code 1.\n"
     )
-    assert workflows._error_line(output) == "real failure"
+    assert workflows._log_details(output) == [
+        "real failure",
+        "Error: something went wrong",
+    ]
 
 
-def test_error_line_falls_back_to_error_text() -> None:
+def test_log_details_falls_back_to_error_text() -> None:
     output = (
         "job\tstep\t2026-01-01T00:00:00Z starting build\n"
         "job\tstep\t2026-01-01T00:00:00Z npm ERR! failed to compile\n"
     )
-    assert workflows._error_line(output) == "npm ERR! failed to compile"
-    assert workflows._error_line("all good\n") is None
+    assert workflows._log_details(output) == ["npm ERR! failed to compile"]
+    assert workflows._log_details("all good\n") == ["all good"]
 
 
-def test_failed_step_fallback_and_missing_jobs(
+def test_failed_jobs_fallback_and_missing_jobs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def fail(*args: str, timeout: int = 30) -> str:
         raise workflows._GhError("no jobs")
 
     monkeypatch.setattr(workflows, "_gh", fail)
-    assert workflows._failed_step("owner/repo", "1") is None
-    assert workflows._failed_step("owner/repo", "") is None
+    assert workflows._failed_jobs("owner/repo", "1") == ()
+    assert workflows._failed_jobs("owner/repo", "") == ()
 
 
-def test_failure_reason_uses_conclusion_without_step(
+def test_failed_jobs_ignores_malformed_entries(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(workflows, "_failed_step", lambda repo, run_id: None)
+    def fake(*args: str, timeout: int = 30) -> str:
+        return json.dumps(
+            {
+                "jobs": [
+                    "not-a-job",
+                    {"name": "ok", "conclusion": "success"},
+                    {
+                        "name": "broken",
+                        "conclusion": "failure",
+                        "steps": [
+                            "not-a-step",
+                            {"name": "lint", "conclusion": "failure"},
+                        ],
+                        "check_run_url": "not-a-check-run",
+                    },
+                ]
+            }
+        )
+
+    monkeypatch.setattr(workflows, "_gh", fake)
+    jobs = workflows._failed_jobs("owner/repo", "1")
+    assert len(jobs) == 1
+    assert jobs[0].name == "broken"
+    assert jobs[0].step == "lint"
+    assert jobs[0].check_run_id is None
+
+
+def test_format_annotation_handles_titles_and_paths() -> None:
+    assert (
+        workflows._format_annotation(
+            {
+                "message": "broken",
+                "title": "lint",
+                "path": "app.py",
+                "start_line": 4,
+            }
+        )
+        == "lint: broken (app.py:4)"
+    )
+    assert (
+        workflows._format_annotation(
+            {"message": "lint failed", "title": "lint", "path": "app.py"}
+        )
+        == "lint failed (app.py)"
+    )
+    assert (
+        workflows._format_annotation(
+            {"message": "Process completed with exit code 1.", "title": ""}
+        )
+        is None
+    )
+
+
+def test_failure_issue_uses_conclusion_without_jobs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(workflows, "_failed_jobs", lambda repo, run_id: ())
     monkeypatch.setattr(
-        workflows, "_failure_log_line", lambda repo, run_id: None
+        workflows, "_failure_log_details", lambda repo, run_id: []
     )
     issue = workflows._failure_issue(
         "owner/repo",
@@ -426,5 +678,6 @@ def test_failure_reason_uses_conclusion_without_step(
         },
     )
     assert issue.summary == "CI failed (startup failure)"
+    assert issue.details == ()
     assert issue.run_id == "1"
     assert issue.url == "https://github.com/owner/repo/actions/runs/1"

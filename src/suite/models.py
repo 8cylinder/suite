@@ -44,6 +44,7 @@ class WorkflowIssue:
     """A failed workflow run or an error checking a repository."""
 
     summary: str
+    details: tuple[str, ...] = ()
     run_id: str | None = None
     url: str | None = None
 

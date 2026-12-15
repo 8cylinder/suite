@@ -2260,7 +2260,11 @@ def test_check_workflows_prints_issue_details_after_table(
             repo="owner/one",
             issues=(
                 WorkflowIssue(
-                    summary="CI failed in test / pytest: boom",
+                    summary="CI failed in test / pytest",
+                    details=(
+                        "AssertionError: expected 1",
+                        "tests/test_api.py:12",
+                    ),
                     run_id="42",
                     url="https://github.com/owner/one/actions/runs/42",
                 ),
@@ -2279,7 +2283,9 @@ def test_check_workflows_prints_issue_details_after_table(
     issues_pos = captured.out.index("Workflow issues")
     assert issues_pos > table_pos
     assert "one (owner/one)" in captured.out
-    assert "CI failed in test / pytest: boom" in captured.out
+    assert "CI failed in test / pytest" in captured.out
+    assert "    AssertionError: expected 1" in captured.out
+    assert "    tests/test_api.py:12" in captured.out
     assert "Inspect logs: `gh run view 42 --repo owner/one" in captured.out
 
 

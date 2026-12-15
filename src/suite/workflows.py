@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, cast
 from urllib.parse import urlsplit
 
@@ -12,7 +13,12 @@ from .models import App, WorkflowIssue, WorkflowResult
 
 GH_TIMEOUT = 30
 GH_LOG_TIMEOUT = 60
-MAX_DETAIL = 400
+MAX_SUMMARY = 200
+MAX_LINE_DETAIL = 240
+MAX_DETAIL = 800
+MAX_DETAIL_LINES = 4
+MAX_ANNOTATED_JOBS = 3
+MAX_GH_ERROR_LINES = 5
 
 _FAILED_CONCLUSIONS = frozenset(
     {"failure", "timed_out", "startup_failure", "action_required"}
@@ -22,15 +28,31 @@ _SCP_REMOTE_RE = re.compile(
     r"^(?:[^@/\s]+@)?github\.com:(?P<path>[^\s]+)$", re.IGNORECASE
 )
 _LOG_TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\S+\s*")
-_FORCED_ERROR_RE = re.compile(r"::error::|##\[error\]", re.IGNORECASE)
+_FORCED_ERROR_RE = re.compile(
+    r"::error(?:\s+[^:]*)?::|##\[error\]", re.IGNORECASE
+)
 _ERROR_RE = re.compile(
-    r"\berror\b|\bfailed\b|\bfailure\b|assertionerror|traceback|exception"
-    r"|\bfatal\b",
+    r"\berror\b|\bfailed\b|\bfailure\b|assertionerror|traceback|"
+    r"\b[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception)\b|\bfatal\b|"
+    r"\bnpm ERR!|\berror TS\d+|\bpanic\b",
     re.IGNORECASE,
 )
 _GENERIC_ERROR_RE = re.compile(
     r"process completed with exit code", re.IGNORECASE
 )
+_SKIP_LOG_RE = re.compile(
+    r"^(?:##\[(?:group|endgroup)\]|post job cleanup\b|"
+    r"cleaning up orphan processes\b|remaining orphan processes\b)",
+    re.IGNORECASE,
+)
+_CHECK_RUN_ID_RE = re.compile(r"/check-runs/(\d+)(?:$|[/?#])")
+
+
+@dataclass(frozen=True, slots=True)
+class _FailedJob:
+    name: str
+    step: str | None = None
+    check_run_id: str | None = None
 
 
 class _GhError(Exception):
@@ -101,11 +123,18 @@ def check_workflows(app: App, *, branch: str | None = None) -> WorkflowResult:
     try:
         return _check_workflows(repo, branch=branch)
     except _GhError as exc:
+        lines = [line.strip() for line in str(exc).splitlines() if line.strip()]
+        first = lines[0] if lines else "unknown error"
         return WorkflowResult(
             state="error",
             repo=repo,
             issues=(
-                WorkflowIssue(summary=f"could not check workflows: {exc}"),
+                WorkflowIssue(
+                    summary=_shorten(
+                        f"could not check workflows: {first}", MAX_SUMMARY
+                    ),
+                    details=_cap_details(lines[1:]),
+                ),
             ),
         )
 
@@ -185,38 +214,44 @@ def _failure_issue(
     run_id = str(run.get("databaseId") or "")
     url = str(run.get("url") or "")
     conclusion = str(run.get("conclusion") or "failed").lower()
-    failed_step = _failed_step(repo, run_id)
-    if failed_step:
-        message = f"{workflow} failed in {failed_step}"
+    failed_jobs = _failed_jobs(repo, run_id)
+    if failed_jobs:
+        job = failed_jobs[0]
+        location = f"{job.name} / {job.step}" if job.step else job.name
+        message = f"{workflow} failed in {location}"
     elif conclusion != "failure":
         message = f"{workflow} failed ({conclusion.replace('_', ' ')})"
     else:
         message = f"{workflow} failed"
-    excerpt = _failure_log_line(repo, run_id)
-    if excerpt:
-        message = f"{message}: {excerpt}"
+
+    candidates: list[str] = []
+    candidates.extend(_run_annotations(repo, failed_jobs))
+    candidates.extend(_failure_log_details(repo, run_id))
     return WorkflowIssue(
-        summary=_shorten(message, MAX_DETAIL),
+        summary=_shorten(message, MAX_SUMMARY),
+        details=_cap_details(candidates),
         run_id=run_id or None,
         url=url or None,
     )
 
 
-def _failed_step(repo: str, run_id: str) -> str | None:
+def _failed_jobs(repo: str, run_id: str) -> tuple[_FailedJob, ...]:
     if not run_id:
-        return None
+        return ()
     try:
         payload = _gh_json(
-            "run", "view", run_id, "--repo", repo, "--json", "jobs"
+            "api",
+            f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100",
         )
     except _GhError:
-        return None
+        return ()
     if not isinstance(payload, Mapping):
-        return None
+        return ()
     jobs = cast(Mapping[str, Any], payload).get("jobs")
     if not isinstance(jobs, list):
-        return None
+        return ()
 
+    failed: list[_FailedJob] = []
     for item in jobs:
         if not isinstance(item, Mapping):
             continue
@@ -225,6 +260,7 @@ def _failed_step(repo: str, run_id: str) -> str | None:
         if job_conclusion not in _FAILED_CONCLUSIONS:
             continue
         job_name = str(job.get("name") or "job")
+        step_name: str | None = None
         steps = job.get("steps")
         if isinstance(steps, list):
             for step_item in steps:
@@ -234,14 +270,65 @@ def _failed_step(repo: str, run_id: str) -> str | None:
                 step_conclusion = str(step.get("conclusion") or "").lower()
                 if step_conclusion in _FAILED_CONCLUSIONS:
                     step_name = str(step.get("name") or "step")
-                    return f"{job_name} / {step_name}"
-        return job_name
-    return None
+                    break
+        check_run_url = str(job.get("check_run_url") or "")
+        match = _CHECK_RUN_ID_RE.search(check_run_url)
+        check_run_id = match.group(1) if match else None
+        failed.append(_FailedJob(job_name, step_name, check_run_id))
+    return tuple(failed)
 
 
-def _failure_log_line(repo: str, run_id: str) -> str | None:
-    if not run_id:
+def _run_annotations(repo: str, failed_jobs: Sequence[_FailedJob]) -> list[str]:
+    details: list[str] = []
+    for job in failed_jobs[:MAX_ANNOTATED_JOBS]:
+        if not job.check_run_id:
+            continue
+        try:
+            payload = _gh_json(
+                "api",
+                f"repos/{repo}/check-runs/{job.check_run_id}/annotations",
+            )
+        except _GhError:
+            continue
+        if not isinstance(payload, list):
+            continue
+        for item in payload:
+            if not isinstance(item, Mapping):
+                continue
+            annotation = cast(Mapping[str, Any], item)
+            level = str(annotation.get("annotation_level") or "failure").lower()
+            if level not in ("failure", "warning"):
+                continue
+            text = _format_annotation(annotation)
+            if text:
+                details.append(text)
+    return details
+
+
+def _format_annotation(annotation: Mapping[str, Any]) -> str | None:
+    message = _clean_text(str(annotation.get("message") or ""))
+    title = _clean_text(str(annotation.get("title") or ""))
+    if _GENERIC_ERROR_RE.search(message):
+        message = ""
+    if _GENERIC_ERROR_RE.search(title):
+        title = ""
+    if title and title.casefold() not in message.casefold():
+        text = f"{title}: {message}" if message else title
+    else:
+        text = message
+    if not text:
         return None
+    path = str(annotation.get("path") or "").strip()
+    line = annotation.get("start_line") or annotation.get("end_line")
+    if path:
+        location = f"{path}:{line}" if line else path
+        text = f"{text} ({location})"
+    return text
+
+
+def _failure_log_details(repo: str, run_id: str) -> list[str]:
+    if not run_id:
+        return []
     try:
         output = _gh(
             "run",
@@ -253,36 +340,84 @@ def _failure_log_line(repo: str, run_id: str) -> str | None:
             timeout=GH_LOG_TIMEOUT,
         )
     except _GhError:
-        return None
-    return _error_line(output)
+        return []
+    return _log_details(output)
 
 
-def _error_line(output: str) -> str | None:
-    forced: str | None = None
-    fallback: str | None = None
+def _log_details(output: str) -> list[str]:
+    forced: list[str] = []
+    errors: list[str] = []
+    tail: list[str] = []
     for raw in output.splitlines():
-        line = _ANSI_RE.sub("", raw).strip()
-        if not line:
+        line = _clean_log_line(raw)
+        if not line or _SKIP_LOG_RE.search(line):
             continue
-        if "\t" in line:
-            line = line.rsplit("\t", 1)[-1].strip()
-        line = _LOG_TIMESTAMP_RE.sub("", line).strip()
-        if not line:
+        if _GENERIC_ERROR_RE.search(line):
             continue
+        tail.append(line)
+        tail = tail[-MAX_DETAIL_LINES:]
         match = _FORCED_ERROR_RE.search(line)
         if match:
             message = line[match.end() :].strip()
             if message and not _GENERIC_ERROR_RE.search(message):
-                forced = message
-            continue
-        if _GENERIC_ERROR_RE.search(line):
+                forced.append(message)
             continue
         if _ERROR_RE.search(line):
-            fallback = line
-    chosen = forced or fallback
-    if chosen is None:
-        return None
-    return re.sub(r"\s+", " ", chosen).strip()
+            errors.append(line)
+    if forced or errors:
+        return _dedupe(forced + errors[-MAX_DETAIL_LINES:])
+    return _dedupe(tail[-MAX_DETAIL_LINES:])
+
+
+def _clean_log_line(raw: str) -> str:
+    line = _ANSI_RE.sub("", raw).strip()
+    if "\t" in line:
+        line = line.rsplit("\t", 1)[-1].strip()
+    line = _LOG_TIMESTAMP_RE.sub("", line).strip()
+    return _clean_text(line)
+
+
+def _dedupe(items: Sequence[str]) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in items:
+        text = _clean_text(item)
+        if not text or _GENERIC_ERROR_RE.search(text):
+            continue
+        key = text.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(text)
+    return result
+
+
+def _cap_details(candidates: Sequence[str]) -> tuple[str, ...]:
+    details: list[str] = []
+    seen: set[str] = set()
+    remaining = MAX_DETAIL
+    for candidate in candidates:
+        if len(details) >= MAX_DETAIL_LINES or remaining < 4:
+            break
+        text = _clean_text(candidate)
+        if not text or _GENERIC_ERROR_RE.search(text):
+            continue
+        key = text.casefold()
+        if key in seen:
+            continue
+        limit = min(MAX_LINE_DETAIL, remaining)
+        if len(text) > limit:
+            text = _shorten(text, limit)
+        if not text:
+            break
+        seen.add(key)
+        details.append(text)
+        remaining -= len(text)
+    return tuple(details)
+
+
+def _clean_text(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def _shorten(text: str, limit: int = MAX_DETAIL) -> str:
@@ -317,14 +452,17 @@ def _gh(*args: str, timeout: int = GH_TIMEOUT) -> str:
         raise _GhError(str(exc)) from exc
 
     if result.returncode != 0:
-        message = _first_line(result.stderr) or _first_line(result.stdout)
-        raise _GhError(message or f"gh exited with status {result.returncode}")
+        lines = _error_lines(result.stderr) or _error_lines(result.stdout)
+        if not lines:
+            lines = [f"gh exited with status {result.returncode}"]
+        raise _GhError("\n".join(lines[:MAX_GH_ERROR_LINES]))
     return result.stdout
 
 
-def _first_line(text: str) -> str:
-    for line in text.splitlines():
-        line = line.strip()
+def _error_lines(text: str) -> list[str]:
+    lines: list[str] = []
+    for raw in text.splitlines():
+        line = _clean_text(raw)
         if line:
-            return line
-    return ""
+            lines.append(_shorten(line, MAX_DETAIL))
+    return lines

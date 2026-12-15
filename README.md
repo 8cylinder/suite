@@ -154,11 +154,16 @@ configured GitHub remote and the `gh` CLI.
 After the table, `suite check --workflows` prints a **Workflow issues** section
 for each application with failed workflows or check errors. Each entry names
 the application and repository, describes every failed workflow with its
-failed job and step plus a longer error excerpt, links the run, and shows how
-to inspect the logs (`gh run view RUN --repo OWNER/REPO --log-failed`), rerun
-the workflow (`gh run rerun RUN --repo OWNER/REPO`), or authenticate and check
-the repository again for `gh` errors. Piped output writes this section to
-stderr so the tab-separated rows stay clean.
+failed job and step, and adds several relevant detail lines. Those details come
+from GitHub check-run annotations when available and from the failed step logs,
+prioritizing explicit error annotations, tracebacks and tool errors, and the
+last meaningful output before GitHub's generic exit-code message. Each entry
+also links the run and shows how to inspect the logs
+(`gh run view RUN --repo OWNER/REPO --log-failed`), rerun the workflow
+(`gh run rerun RUN --repo OWNER/REPO`), or authenticate and check the repository
+again for `gh` errors. Multi-line `gh` errors are preserved instead of showing
+only the first line. Piped output writes this section to stderr so the
+tab-separated rows stay clean.
 
 If at least one application has a GitHub remote, `suite check --workflows`
 verifies that `gh` is installed and authenticated before checking anything;
@@ -175,8 +180,8 @@ output uses the same ordering.
 The table is colorized with [Rich](https://github.com/Textualize/rich): green
 for clean or up-to-date values, yellow for changes or commits to pull/push,
 red for unregistered projects, missing completions, application problems, and
-failed or errored workflows, yellow for active workflows, and dim for neutral
-details. Application names are bold bright white, and turn
+failed or errored workflows, and dim for neutral details and workflows that are
+skipped or still running. Application names are bold bright white, and turn
 red when the app has a problem. The rule below the headers is 50% grey. Colors
 are disabled automatically when output is not a terminal, along with the
 header.
