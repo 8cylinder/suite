@@ -153,7 +153,7 @@ configured GitHub remote and the `gh` CLI.
 
 The **App** column adds a red `◆` after the name of an application whose
 configured remote is a private GitHub repository (for example
-`dotfig-store ◆`). Visibility is checked with `gh repo view` for every
+`dotfig-store◆`). Visibility is checked with `gh repo view` for every
 application, including misc entries, on every `suite` run independently of
 `--workflows`. The lookup is best-effort: the marker is omitted if `gh` is
 missing, unauthenticated, or the request fails. Piped output includes `◆` in
