@@ -808,7 +808,7 @@ def _check_row(
 ) -> tuple[str, str, str, str, str, str, str, str, str, str]:
     name = result.app.name
     if workflow is not None and workflow.private:
-        name = f"{name}◆"
+        name = f"{name}*"
     local_dir = display_path(result.app.local_dir)
     project = "✓" if listed else "x"
     completion = (

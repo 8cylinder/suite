@@ -162,12 +162,12 @@ use the application's configured GitHub remote and the `gh` CLI. Lookup
 failures are reported as warnings and do not by themselves make `check` exit
 `1`.
 
-The **App** column adds a red `◆` after the name of an application whose
+The **App** column adds a red `*` after the name of an application whose
 configured remote is a private GitHub repository (for example
-`dotfig-store◆`). Visibility is checked with `gh repo view` for every
+`dotfig-store*`). Visibility is checked with `gh repo view` for every
 application, including misc entries, on every `suite` run independently of
 `--workflows`. The lookup is best-effort: the marker is omitted if `gh` is
-missing, unauthenticated, or the request fails. Piped output includes `◆` in
+missing, unauthenticated, or the request fails. Piped output includes `*` in
 the name field without color.
 
 After the table, `suite check --workflows` prints a **Workflow issues** section
