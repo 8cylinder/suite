@@ -766,8 +766,9 @@ def _check_table(
         ):
             if cell_index == 0 and workflow is not None and workflow.private:
                 text = Text(result.app.name, style=style)
-                text.append("◆", style="red")
-                cells.append(text)
+                icon = Text("*", style="red")
+                full = text.append(icon)
+                cells.append(full)
             else:
                 cells.append(Text(cell, style=style))
         table.add_row(*cells)
