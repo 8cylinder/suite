@@ -91,7 +91,7 @@ class AppCommand(_HelpOptions, click.Command):
 class AppGroup(_HelpOptions, click.Group):
     """A command group that propagates the standard command classes."""
 
-    def command(  # ty: ignore[invalid-method-override]
+    def command(  # ty: ignore[incompatible-method-override]
         self,
         *args: Any,  # noqa: ANN401
         **kwargs: Any,  # noqa: ANN401
@@ -99,7 +99,7 @@ class AppGroup(_HelpOptions, click.Group):
         kwargs.setdefault("cls", AppCommand)
         return super().command(*args, **kwargs)
 
-    def group(  # ty: ignore[invalid-method-override]
+    def group(  # ty: ignore[incompatible-method-override]
         self,
         *args: Any,  # noqa: ANN401
         **kwargs: Any,  # noqa: ANN401
