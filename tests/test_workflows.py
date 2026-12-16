@@ -12,6 +12,7 @@ from suite.errors import SuiteError
 from suite.models import App
 from suite.workflows import (
     check_private,
+    check_pull_requests,
     check_workflows,
     ensure_gh_authenticated,
     github_repo,
@@ -113,6 +114,70 @@ def test_ensure_gh_authenticated_timeout(
     monkeypatch.setattr(workflows.subprocess, "run", timeout)
     with pytest.raises(SuiteError, match="timed out"):
         ensure_gh_authenticated()
+
+
+def test_check_pull_requests_skips_misc_and_non_github() -> None:
+    assert check_pull_requests(_app(kind="misc")).state == "skipped"
+    assert (
+        check_pull_requests(_app(remote="git@example.com:a/b.git")).state
+        == "skipped"
+    )
+    assert check_pull_requests(_app(remote=None)).state == "skipped"
+
+
+def test_check_pull_requests_counts_open_prs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str, timeout: int = 30) -> str:
+        calls.append(args)
+        return json.dumps([{"number": 3}, {"number": 7}])
+
+    monkeypatch.setattr(workflows, "_gh", fake_gh)
+    result = check_pull_requests(_app())
+    assert result.state == "ok"
+    assert result.count == 2
+    assert result.repo == "owner/repo"
+    assert result.message is None
+    assert calls == [
+        (
+            "pr",
+            "list",
+            "--repo",
+            "owner/repo",
+            "--state",
+            "open",
+            "--limit",
+            "1000",
+            "--json",
+            "number",
+        )
+    ]
+
+
+def test_check_pull_requests_reports_gh_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(*args: str, timeout: int = 30) -> str:
+        raise workflows._GhError("network unavailable\nextra detail")
+
+    monkeypatch.setattr(workflows, "_gh", fail)
+    result = check_pull_requests(_app())
+    assert result.state == "error"
+    assert result.repo == "owner/repo"
+    assert result.message == "network unavailable"
+
+
+def test_check_pull_requests_rejects_unexpected_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        workflows, "_gh", lambda *args, timeout=30: json.dumps({})
+    )
+    result = check_pull_requests(_app())
+    assert result.state == "error"
+    assert result.message == "gh returned an unexpected pull request list"
 
 
 def test_check_workflows_skips_misc_and_non_github() -> None:

@@ -9,7 +9,7 @@ from typing import Any, cast
 from urllib.parse import urlsplit
 
 from .errors import SuiteError
-from .models import App, WorkflowIssue, WorkflowResult
+from .models import App, PullRequestResult, WorkflowIssue, WorkflowResult
 
 GH_TIMEOUT = 30
 GH_LOG_TIMEOUT = 60
@@ -125,6 +125,43 @@ def check_private(app: App) -> bool:
     if isinstance(payload, Mapping):
         return cast(Mapping[str, Any], payload).get("isPrivate") is True
     return False
+
+
+def check_pull_requests(app: App) -> PullRequestResult:
+    """Count all open pull requests for one application."""
+    if app.kind == "misc":
+        return PullRequestResult()
+    repo = github_repo(app.remote)
+    if repo is None:
+        return PullRequestResult()
+    try:
+        payload = _gh_json(
+            "pr",
+            "list",
+            "--repo",
+            repo,
+            "--state",
+            "open",
+            "--limit",
+            "1000",
+            "--json",
+            "number",
+        )
+    except _GhError as exc:
+        lines = [line.strip() for line in str(exc).splitlines() if line.strip()]
+        first = lines[0] if lines else "unknown error"
+        return PullRequestResult(
+            state="error",
+            repo=repo,
+            message=_shorten(first, MAX_SUMMARY),
+        )
+    if not isinstance(payload, list):
+        return PullRequestResult(
+            state="error",
+            repo=repo,
+            message="gh returned an unexpected pull request list",
+        )
+    return PullRequestResult(state="ok", count=len(payload), repo=repo)
 
 
 def check_workflows(app: App, *, branch: str | None = None) -> WorkflowResult:

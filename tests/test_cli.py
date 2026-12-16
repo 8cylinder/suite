@@ -14,7 +14,13 @@ import pytest
 from suite import cli
 from suite.cli import main
 from suite.errors import SuiteError
-from suite.models import App, CheckResult, WorkflowIssue, WorkflowResult
+from suite.models import (
+    App,
+    CheckResult,
+    PullRequestResult,
+    WorkflowIssue,
+    WorkflowResult,
+)
 
 
 @pytest.fixture
@@ -2425,6 +2431,188 @@ def test_check_workflows_marks_private_repo_when_piped(
     rows = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
     names = {row[0] for row in rows}
     assert names == {"dotfig-store◆", "public-app"}
+
+
+def test_check_pr_flag_adds_prs_column(
+    config_file: Path,
+    tty_output: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _add_github_app(tmp_path, "one")
+    authenticated: list[bool] = []
+
+    def fake_check_app(app: App, *, fetch: bool = True) -> CheckResult:
+        return CheckResult(app=app, upstream="origin/main", branch="main")
+
+    def fake_check_pull_requests(app: App) -> PullRequestResult:
+        assert app.name == "one"
+        return PullRequestResult(state="ok", count=3, repo="owner/one")
+
+    monkeypatch.setattr(cli, "check_app", fake_check_app)
+    monkeypatch.setattr(cli, "check_pull_requests", fake_check_pull_requests)
+    monkeypatch.setattr(cli, "check_private", lambda app: False)
+    monkeypatch.setattr(
+        cli,
+        "ensure_gh_authenticated",
+        lambda: authenticated.append(True),
+    )
+    capsys.readouterr()
+
+    assert main(["check", "--no-fetch", "--pr"]) == 0
+
+    output = capsys.readouterr().out
+    assert "PRs" in output
+    assert "Workflows" not in output
+    assert _table_fields(output, "one")[-1] == "3"
+    assert authenticated == [True]
+
+
+def test_check_pr_piped_output_and_skipped_values(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _add_github_app(tmp_path, "docs", kind="misc")
+    _add_github_app(tmp_path, "one")
+    results = {
+        "docs": PullRequestResult(),
+        "one": PullRequestResult(state="ok", count=0),
+    }
+
+    monkeypatch.setattr(
+        cli,
+        "check_app",
+        lambda app, *, fetch=True: CheckResult(
+            app=app, upstream="origin/main", branch="main"
+        ),
+    )
+    monkeypatch.setattr(
+        cli, "check_pull_requests", lambda app: results[app.name]
+    )
+    monkeypatch.setattr(cli, "check_private", lambda app: False)
+    monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
+    monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
+    capsys.readouterr()
+
+    assert main(["check", "--no-fetch", "--pr"]) == 0
+
+    rows = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
+    assert [row[0] for row in rows] == ["docs", "one"]
+    assert all(len(row) == 8 for row in rows)
+    assert rows[0][-1] == "-"
+    assert rows[1][-1] == "0"
+
+
+def test_check_pr_combines_with_workflows(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _add_github_app(tmp_path, "one")
+    authenticated: list[bool] = []
+
+    monkeypatch.setattr(
+        cli,
+        "check_app",
+        lambda app, *, fetch=True: CheckResult(
+            app=app, upstream="origin/main", branch="main"
+        ),
+    )
+    monkeypatch.setattr(
+        cli,
+        "check_workflows",
+        lambda app, *, branch=None: WorkflowResult(state="ok", repo="o/one"),
+    )
+    monkeypatch.setattr(
+        cli,
+        "check_pull_requests",
+        lambda app: PullRequestResult(state="ok", count=4, repo="o/one"),
+    )
+    monkeypatch.setattr(cli, "check_private", lambda app: False)
+    monkeypatch.setattr(
+        cli,
+        "ensure_gh_authenticated",
+        lambda: authenticated.append(True),
+    )
+    monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
+    capsys.readouterr()
+
+    assert main(["check", "--no-fetch", "--workflows", "--pr"]) == 0
+
+    rows = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
+    assert authenticated == [True]
+    assert all(len(row) == 9 for row in rows)
+    assert rows[0][-2:] == ["✓", "4"]
+
+
+def test_check_pr_requires_gh_authentication(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _add_github_app(tmp_path, "one")
+    checked: list[str] = []
+
+    def fake_check_app(app: App, *, fetch: bool = True) -> CheckResult:
+        checked.append(app.name)
+        return CheckResult(app=app)
+
+    def unauthenticated() -> None:
+        raise SuiteError(
+            "gh is not authenticated; run `gh auth login` and retry"
+        )
+
+    monkeypatch.setattr(cli, "check_app", fake_check_app)
+    monkeypatch.setattr(cli, "ensure_gh_authenticated", unauthenticated)
+    capsys.readouterr()
+
+    assert main(["check", "--no-fetch", "--pr"]) == 2
+
+    captured = capsys.readouterr()
+    assert "gh auth login" in captured.err
+    assert captured.out == ""
+    assert checked == []
+
+
+def test_check_pr_reports_warning_without_failing(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _add_github_app(tmp_path, "one")
+
+    monkeypatch.setattr(
+        cli,
+        "check_app",
+        lambda app, *, fetch=True: CheckResult(
+            app=app, upstream="origin/main", branch="main"
+        ),
+    )
+    monkeypatch.setattr(
+        cli,
+        "check_pull_requests",
+        lambda app: PullRequestResult(
+            state="error", repo="owner/one", message="network unavailable"
+        ),
+    )
+    monkeypatch.setattr(cli, "check_private", lambda app: False)
+    monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
+    monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
+    capsys.readouterr()
+
+    assert main(["check", "--no-fetch", "--pr"]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[0].split("\t")[-1] == "-"
+    assert "one: could not count pull requests: network unavailable" in (
+        captured.err
+    )
 
 
 def test_plain_check_marks_private_github_repo(

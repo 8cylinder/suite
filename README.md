@@ -58,7 +58,7 @@ suite check cm tether
 
 | Command | Description |
 | --- | --- |
-| `suite check [APP ...] [--no-fetch] [--update-dot-project] [--workflows]` | Check applications for uncommitted changes, commits to pull, installed completions, prompt-project registration, and optionally GitHub Actions workflow status. |
+| `suite check [APP ...] [--no-fetch] [--update-dot-project] [--workflows] [--pr]` | Check applications for uncommitted changes, commits to pull, installed completions, prompt-project registration, and optionally GitHub Actions workflow status or open pull request counts. |
 | `suite` | Check every application; same as `suite check`. |
 | `suite update` | Pull remote commits for clean applications, asking before each pull and offering `make install`. |
 | `suite add NAME PATH [-r/--remote URL] [--description TEXT] [--misc]` | Add an application whose checkout already exists at `PATH`. |
@@ -88,7 +88,7 @@ With `--color=auto`, `NO_COLOR` disables color and `FORCE_COLOR` forces it.
 ### `check`
 
 ```text
-suite check [APP ...] [--no-fetch] [--update-dot-project] [--workflows]
+suite check [APP ...] [--no-fetch] [--update-dot-project] [--workflows] [--pr]
 ```
 
 - `APP ...`: check only these applications. Unknown names are an error.
@@ -97,6 +97,8 @@ suite check [APP ...] [--no-fetch] [--update-dot-project] [--workflows]
   before printing the table.
 - `--workflows`: check GitHub Actions workflow status with the `gh` CLI and add
   a **Workflows** column to the table.
+- `--pr`: count all open (unmerged) pull requests in each application's GitHub
+  repository with the `gh` CLI and add a **PRs** column to the table.
 
 Running `suite` without a command is the same as `suite check`.
 
@@ -108,7 +110,8 @@ each application is one line of tab-separated fields (for example
 `suite check | sort`, or `suite check | cut -f1,5-8`). When no row has a detail
 value, the Detail field is omitted and each line has seven fields instead of
 eight. With `--workflows`, the Workflows field is always appended after
-Detail, giving eight fields instead of nine when Detail is omitted.
+Detail; with `--pr`, the PRs field is always appended after Workflows (or
+after Detail when `--workflows` is not used).
 
 For every application, `suite check`:
 
@@ -123,6 +126,7 @@ For every application, `suite check`:
 7. With `--workflows`, checks the latest GitHub Actions run for each workflow
    on the checkout's current branch, falling back to the repository's default
    branch when the checkout is detached.
+8. With `--pr`, counts all open (unmerged) pull requests in the repository.
 
 The **Local dir** column shows the absolute path to the application's local
 checkout.
@@ -151,6 +155,13 @@ checked, and `-` for misc entries, non-GitHub remotes, repositories with no
 runs, and workflows still running. Workflow checks use the application's
 configured GitHub remote and the `gh` CLI.
 
+The **PRs** column appears only with `--pr`. It shows the number of all open
+(unmerged) pull requests in the application's GitHub repository, and `-` for
+misc entries, non-GitHub remotes, and lookups that failed. Pull request counts
+use the application's configured GitHub remote and the `gh` CLI. Lookup
+failures are reported as warnings and do not by themselves make `check` exit
+`1`.
+
 The **App** column adds a red `◆` after the name of an application whose
 configured remote is a private GitHub repository (for example
 `dotfig-store◆`). Visibility is checked with `gh repo view` for every
@@ -173,12 +184,13 @@ again for `gh` errors. Multi-line `gh` errors are preserved instead of showing
 only the first line. Piped output writes this section to stderr so the
 tab-separated rows stay clean.
 
-If at least one application has a GitHub remote, `suite check --workflows`
-verifies that `gh` is installed and authenticated before checking anything;
-otherwise it exits `2` with a message telling you to run `gh auth login`.
-Workflow requests run in parallel with the git checks. All repositories are
-checked before the command exits, and failures or workflow check errors make
-`check` exit `1` after the table and issue details are printed.
+If at least one application has a GitHub remote, `suite check --workflows` and
+`suite check --pr` verify that `gh` is installed and authenticated before
+checking anything; otherwise they exit `2` with a message telling you to run
+`gh auth login`. Workflow and pull request requests run in parallel with the
+git checks. All repositories are checked before the command exits, and
+failures or workflow check errors make `check` exit `1` after the table and
+issue details are printed.
 
 Misc entries are grouped at the top of the list and separated from applications
 by the same rule used below the headers: the header rule is 50% grey and the
@@ -285,7 +297,7 @@ Removes an application from the database. It does not delete the checkout.
   be inspected; with `--workflows`, a workflow failed or could not be checked.
   Ctrl-C also exits `1` without a traceback.
 - `2`: a configuration, usage, or command error, including using `--workflows`
-  when `gh` is missing or not authenticated.
+  or `--pr` when `gh` is missing or not authenticated.
 
 If a fetch fails, `suite` shows a warning and still reports the state it can
 read from the cached remote-tracking branch.

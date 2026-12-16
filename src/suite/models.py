@@ -50,6 +50,16 @@ class WorkflowIssue:
 
 
 @dataclass(frozen=True, slots=True)
+class PullRequestResult:
+    """The number of open pull requests for one application."""
+
+    state: Literal["ok", "skipped", "error"] = "skipped"
+    count: int = 0
+    repo: str | None = None
+    message: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class WorkflowResult:
     """The status of one application's latest GitHub workflow runs."""
 
