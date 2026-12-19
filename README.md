@@ -54,11 +54,19 @@ Check only the applications you name:
 suite check cm tether
 ```
 
+Check every application including GitHub Actions workflows and open pull
+requests:
+
+```sh
+suite checkall
+```
+
 ## Command reference
 
 | Command | Description |
 | --- | --- |
-| `suite check [APP ...] [--no-fetch] [--update-dot-project] [--workflows] [--pr]` | Check applications for uncommitted changes, commits to pull, installed completions, prompt-project registration, and optionally GitHub Actions workflow status or open pull request counts. |
+| `suite check [APP ...] [--no-fetch] [--update-dot-project]` | Check applications for uncommitted changes, commits to pull, installed completions, and prompt-project registration. |
+| `suite checkall [APP ...] [--no-fetch] [--update-dot-project]` | Run `check` and also check GitHub Actions workflow status and open pull request counts. |
 | `suite` | Check every application; same as `suite check`. |
 | `suite update` | Pull remote commits for clean applications, asking before each pull and offering `make install`. |
 | `suite add NAME PATH [-r/--remote URL] [--description TEXT] [--misc]` | Add an application whose checkout already exists at `PATH`. |
@@ -88,19 +96,26 @@ With `--color=auto`, `NO_COLOR` disables color and `FORCE_COLOR` forces it.
 ### `check`
 
 ```text
-suite check [APP ...] [--no-fetch] [--update-dot-project] [--workflows] [--pr]
+suite check [APP ...] [--no-fetch] [--update-dot-project]
 ```
 
 - `APP ...`: check only these applications. Unknown names are an error.
 - `--no-fetch`: use cached remote state instead of running `git fetch`.
 - `--update-dot-project`: add missing applications to `~/.prompt-projects`
   before printing the table.
-- `--workflows`: check GitHub Actions workflow status with the `gh` CLI and add
-  a **Workflows** column to the table.
-- `--pr`: count all open (unmerged) pull requests in each application's GitHub
-  repository with the `gh` CLI and add a **PRs** column to the table.
 
 Running `suite` without a command is the same as `suite check`.
+
+### `checkall`
+
+```text
+suite checkall [APP ...] [--no-fetch] [--update-dot-project]
+```
+
+`checkall` runs the same checks as `check`, with GitHub Actions workflow
+status and open pull request counts always enabled. It accepts the same
+application arguments and options as `check`, and adds **Workflows** and
+**PRs** columns to the table.
 
 Applications are checked in parallel, one thread per application, then printed
 once every check has finished, in alphabetical order by name. On a terminal a
@@ -109,11 +124,10 @@ header is omitted and the remaining columns are separated by a single tab, so
 each application is one line of tab-separated fields (for example
 `suite check | sort`, or `suite check | cut -f1,5-8`). When no row has a detail
 value, the Detail field is omitted and each line has seven fields instead of
-eight. With `--workflows`, the Workflows field is always appended after
-Detail; with `--pr`, the PRs field is always appended after Workflows (or
-after Detail when `--workflows` is not used).
+eight. For `suite checkall`, the Workflows field is always appended after
+Detail and the PRs field is always appended after Workflows.
 
-For every application, `suite check`:
+For every application, `suite check` and `suite checkall`:
 
 1. Verifies the local directory exists and is a git working tree.
 2. Runs `git fetch --all` so remote state is current (disable with
@@ -123,10 +137,10 @@ For every application, `suite check`:
    **commits to push**.
 5. Checks whether the app has a bash completion script installed.
 6. Checks whether the application is registered in `~/.prompt-projects`.
-7. With `--workflows`, checks the latest GitHub Actions run for each workflow
-   on the checkout's current branch, falling back to the repository's default
+7. In `checkall`, checks the latest GitHub Actions run for each workflow on
+   the checkout's current branch, falling back to the repository's default
    branch when the checkout is detached.
-8. With `--pr`, counts all open (unmerged) pull requests in the repository.
+8. In `checkall`, counts all open (unmerged) pull requests in the repository.
 
 The **Local dir** column shows the absolute path to the application's local
 checkout.
@@ -149,28 +163,28 @@ when the checkout is detached, and the reason an application is missing, is
 not a git repository, or could not be inspected. When every row is blank the
 column is omitted entirely.
 
-The **Workflows** column appears only with `--workflows`. It shows `✓` when
+The **Workflows** column appears only in `suite checkall`. It shows `✓` when
 every latest workflow run passed, `x` when a workflow failed or could not be
 checked, and `-` for misc entries, non-GitHub remotes, repositories with no
 runs, and workflows still running. Workflow checks use the application's
 configured GitHub remote and the `gh` CLI.
 
-The **PRs** column appears only with `--pr`. It shows the number of all open
-(unmerged) pull requests in the application's GitHub repository, and `-` for
-misc entries, non-GitHub remotes, and lookups that failed. Pull request counts
-use the application's configured GitHub remote and the `gh` CLI. Lookup
-failures are reported as warnings and do not by themselves make `check` exit
-`1`.
+The **PRs** column appears only in `suite checkall`. It shows the number of all
+open (unmerged) pull requests in the application's GitHub repository, and `-`
+for misc entries, non-GitHub remotes, and lookups that failed. Pull request
+counts use the application's configured GitHub remote and the `gh` CLI.
+Lookup failures are reported as warnings and do not by themselves make
+`checkall` exit `1`.
 
 The **App** column adds a red `*` after the name of an application whose
 configured remote is a private GitHub repository (for example
 `dotfig-store*`). Visibility is checked with `gh repo view` for every
 application, including misc entries, on every `suite` run independently of
-`--workflows`. The lookup is best-effort: the marker is omitted if `gh` is
+`checkall`. The lookup is best-effort: the marker is omitted if `gh` is
 missing, unauthenticated, or the request fails. Piped output includes `*` in
 the name field without color.
 
-After the table, `suite check --workflows` prints a **Workflow issues** section
+After the table, `suite checkall` prints a **Workflow issues** section
 for each application with failed workflows or check errors. Each entry names
 the application and repository, describes every failed workflow with its
 failed job and step, and adds several relevant detail lines. Those details come
@@ -184,13 +198,12 @@ again for `gh` errors. Multi-line `gh` errors are preserved instead of showing
 only the first line. Piped output writes this section to stderr so the
 tab-separated rows stay clean.
 
-If at least one application has a GitHub remote, `suite check --workflows` and
-`suite check --pr` verify that `gh` is installed and authenticated before
-checking anything; otherwise they exit `2` with a message telling you to run
-`gh auth login`. Workflow and pull request requests run in parallel with the
-git checks. All repositories are checked before the command exits, and
-failures or workflow check errors make `check` exit `1` after the table and
-issue details are printed.
+If at least one application has a GitHub remote, `suite checkall` verifies
+that `gh` is installed and authenticated before checking anything; otherwise
+it exits `2` with a message telling you to run `gh auth login`. Workflow and
+pull request requests run in parallel with the git checks. All repositories
+are checked before the command exits, and failures or workflow check errors
+make `checkall` exit `1` after the table and issue details are printed.
 
 Misc entries are grouped at the top of the list and separated from applications
 by the same rule used below the headers: the header rule is 50% grey and the
@@ -293,11 +306,11 @@ Removes an application from the database. It does not delete the checkout.
 
 - `0`: success. `check` also exits `0` when every app was inspected
   successfully, even if there are uncommitted changes or commits to pull/push.
-- `1`: `check` found an app that is missing, is not a git repository, or cannot
-  be inspected; with `--workflows`, a workflow failed or could not be checked.
-  Ctrl-C also exits `1` without a traceback.
-- `2`: a configuration, usage, or command error, including using `--workflows`
-  or `--pr` when `gh` is missing or not authenticated.
+- `1`: `check` or `checkall` found an app that is missing, is not a git
+  repository, or cannot be inspected; in `checkall`, a workflow also failed
+  or could not be checked. Ctrl-C also exits `1` without a traceback.
+- `2`: a configuration, usage, or command error, including running `checkall`
+  when `gh` is missing or not authenticated.
 
 If a fetch fails, `suite` shows a warning and still reports the state it can
 read from the cached remote-tracking branch.

@@ -8,8 +8,8 @@
 
 `suite` keeps a local TOML database of your applications and checks each
 application for uncommitted changes, commits waiting to be pulled, and
-installed bash completions. Pass `--workflows` to `suite check` to also inspect
-GitHub Actions workflow status, or `--pr` to count open pull requests, using
+installed bash completions. `suite checkall` runs the same checks and also
+inspects GitHub Actions workflow status and counts open pull requests using
 the `gh` CLI. `suite update` fast-forwards clean applications with remote
 updates, optionally running `make install`.
 
