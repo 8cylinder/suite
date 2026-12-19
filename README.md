@@ -66,7 +66,7 @@ suite checkall
 | Command | Description |
 | --- | --- |
 | `suite check [APP ...] [--no-fetch] [--update-dot-project]` | Check applications for uncommitted changes, commits to pull, installed completions, and prompt-project registration. |
-| `suite checkall [APP ...] [--no-fetch] [--update-dot-project]` | Run `check` and also check GitHub Actions workflow status and open pull request counts. |
+| `suite checkall [APP ...] [--no-fetch] [--update-dot-project] [--merge-pr]` | Run `check` and also check GitHub Actions workflow status and open pull request counts, optionally prompting to merge each open pull request. |
 | `suite` | Check every application; same as `suite check`. |
 | `suite update` | Pull remote commits for clean applications, asking before each pull and offering `make install`. |
 | `suite add NAME PATH [-r/--remote URL] [--description TEXT] [--misc]` | Add an application whose checkout already exists at `PATH`. |
@@ -109,13 +109,16 @@ Running `suite` without a command is the same as `suite check`.
 ### `checkall`
 
 ```text
-suite checkall [APP ...] [--no-fetch] [--update-dot-project]
+suite checkall [APP ...] [--no-fetch] [--update-dot-project] [--merge-pr]
 ```
 
 `checkall` runs the same checks as `check`, with GitHub Actions workflow
 status and open pull request counts always enabled. It accepts the same
 application arguments and options as `check`, and adds **Workflows** and
 **PRs** columns to the table.
+
+- `--merge-pr`: after checking, prompt for each open pull request and merge it
+  with `gh pr merge --merge` when confirmed, or skip it when declined.
 
 Applications are checked in parallel, one thread per application, then printed
 once every check has finished, in alphabetical order by name. On a terminal a
@@ -182,6 +185,12 @@ request number and title, a `(draft)` marker when applicable, its author,
 source and target branches, and its URL. A blank line separates each pull
 request. Piped output writes this section to stderr so the tab-separated rows
 stay clean.
+
+With `--merge-pr`, `suite checkall` then loops through every open pull request
+and asks `Merge APP #NUMBER TITLE? [y/N]`. Confirming merges the pull request;
+declining skips it. Merge failures are reported and the remaining pull
+requests are still offered. Pressing Ctrl-C exits the merge loop without a
+traceback.
 
 The **App** column adds a red `*` after the name of an application whose
 configured remote is a private GitHub repository (for example
@@ -314,8 +323,9 @@ Removes an application from the database. It does not delete the checkout.
 - `0`: success. `check` also exits `0` when every app was inspected
   successfully, even if there are uncommitted changes or commits to pull/push.
 - `1`: `check` or `checkall` found an app that is missing, is not a git
-  repository, or cannot be inspected; in `checkall`, a workflow also failed
-  or could not be checked. Ctrl-C also exits `1` without a traceback.
+  repository, or cannot be inspected; in `checkall`, a workflow failed or
+  could not be checked, a merge failed, or merging was cancelled with Ctrl-C.
+  Ctrl-C outside the merge loop also exits `1` without a traceback.
 - `2`: a configuration, usage, or command error, including running `checkall`
   when `gh` is missing or not authenticated.
 

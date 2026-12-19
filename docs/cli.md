@@ -10,8 +10,9 @@
 application for uncommitted changes, commits waiting to be pulled, and
 installed bash completions. `suite checkall` runs the same checks, inspects
 GitHub Actions workflow status, and summarizes open pull requests grouped by
-application using the `gh` CLI. `suite update` fast-forwards clean
-applications with remote updates, optionally running `make install`.
+application using the `gh` CLI. Pass `--merge-pr` to prompt to merge each open
+pull request. `suite update` fast-forwards clean applications with remote
+updates, optionally running `make install`.
 
 Running `suite` without a command is the same as `suite check`.
 
