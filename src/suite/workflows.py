@@ -9,7 +9,13 @@ from typing import Any, cast
 from urllib.parse import urlsplit
 
 from .errors import SuiteError
-from .models import App, PullRequestResult, WorkflowIssue, WorkflowResult
+from .models import (
+    App,
+    PullRequest,
+    PullRequestResult,
+    WorkflowIssue,
+    WorkflowResult,
+)
 
 GH_TIMEOUT = 30
 GH_LOG_TIMEOUT = 60
@@ -19,6 +25,7 @@ MAX_DETAIL = 800
 MAX_DETAIL_LINES = 4
 MAX_ANNOTATED_JOBS = 3
 MAX_GH_ERROR_LINES = 5
+_PR_JSON_FIELDS = "number,title,url,author,headRefName,baseRefName,isDraft"
 
 _FAILED_CONCLUSIONS = frozenset(
     {"failure", "timed_out", "startup_failure", "action_required"}
@@ -128,7 +135,7 @@ def check_private(app: App) -> bool:
 
 
 def check_pull_requests(app: App) -> PullRequestResult:
-    """Count all open pull requests for one application."""
+    """List all open pull requests for one application."""
     if app.kind == "misc":
         return PullRequestResult()
     repo = github_repo(app.remote)
@@ -145,7 +152,7 @@ def check_pull_requests(app: App) -> PullRequestResult:
             "--limit",
             "1000",
             "--json",
-            "number",
+            _PR_JSON_FIELDS,
         )
     except _GhError as exc:
         lines = [line.strip() for line in str(exc).splitlines() if line.strip()]
@@ -155,13 +162,63 @@ def check_pull_requests(app: App) -> PullRequestResult:
             repo=repo,
             message=_shorten(first, MAX_SUMMARY),
         )
-    if not isinstance(payload, list):
+    pull_requests = _parse_pull_requests(payload)
+    if pull_requests is None:
         return PullRequestResult(
             state="error",
             repo=repo,
             message="gh returned an unexpected pull request list",
         )
-    return PullRequestResult(state="ok", count=len(payload), repo=repo)
+    return PullRequestResult(
+        state="ok",
+        count=len(pull_requests),
+        repo=repo,
+        pull_requests=pull_requests,
+    )
+
+
+def _parse_pull_requests(
+    payload: object,
+) -> tuple[PullRequest, ...] | None:
+    if not isinstance(payload, list):
+        return None
+    pull_requests: list[PullRequest] = []
+    for entry in payload:
+        if not isinstance(entry, Mapping):
+            return None
+        data = cast(Mapping[str, Any], entry)
+        number = data.get("number")
+        title = data.get("title")
+        url = data.get("url")
+        head = data.get("headRefName")
+        base = data.get("baseRefName")
+        if (
+            not isinstance(number, int)
+            or isinstance(number, bool)
+            or not isinstance(title, str)
+            or not isinstance(url, str)
+            or not isinstance(head, str)
+            or not isinstance(base, str)
+        ):
+            return None
+        author = "unknown"
+        raw_author = data.get("author")
+        if isinstance(raw_author, Mapping):
+            login = cast(Mapping[str, Any], raw_author).get("login")
+            if isinstance(login, str) and login:
+                author = login
+        pull_requests.append(
+            PullRequest(
+                number=number,
+                title=title,
+                url=url,
+                author=author,
+                head=head,
+                base=base,
+                draft=data.get("isDraft") is True,
+            )
+        )
+    return tuple(pull_requests)
 
 
 def check_workflows(app: App, *, branch: str | None = None) -> WorkflowResult:

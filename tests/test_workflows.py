@@ -9,7 +9,7 @@ import pytest
 
 from suite import workflows
 from suite.errors import SuiteError
-from suite.models import App
+from suite.models import App, PullRequest
 from suite.workflows import (
     check_private,
     check_pull_requests,
@@ -132,7 +132,28 @@ def test_check_pull_requests_counts_open_prs(
 
     def fake_gh(*args: str, timeout: int = 30) -> str:
         calls.append(args)
-        return json.dumps([{"number": 3}, {"number": 7}])
+        return json.dumps(
+            [
+                {
+                    "number": 3,
+                    "title": "Fix login redirect",
+                    "url": "https://github.com/owner/repo/pull/3",
+                    "author": {"login": "alice"},
+                    "headRefName": "fix-login",
+                    "baseRefName": "main",
+                    "isDraft": False,
+                },
+                {
+                    "number": 7,
+                    "title": "Draft docs update",
+                    "url": "https://github.com/owner/repo/pull/7",
+                    "author": None,
+                    "headRefName": "docs",
+                    "baseRefName": "main",
+                    "isDraft": True,
+                },
+            ]
+        )
 
     monkeypatch.setattr(workflows, "_gh", fake_gh)
     result = check_pull_requests(_app())
@@ -140,6 +161,25 @@ def test_check_pull_requests_counts_open_prs(
     assert result.count == 2
     assert result.repo == "owner/repo"
     assert result.message is None
+    assert result.pull_requests == (
+        PullRequest(
+            number=3,
+            title="Fix login redirect",
+            url="https://github.com/owner/repo/pull/3",
+            author="alice",
+            head="fix-login",
+            base="main",
+        ),
+        PullRequest(
+            number=7,
+            title="Draft docs update",
+            url="https://github.com/owner/repo/pull/7",
+            author="unknown",
+            head="docs",
+            base="main",
+            draft=True,
+        ),
+    )
     assert calls == [
         (
             "pr",
@@ -151,7 +191,7 @@ def test_check_pull_requests_counts_open_prs(
             "--limit",
             "1000",
             "--json",
-            "number",
+            "number,title,url,author,headRefName,baseRefName,isDraft",
         )
     ]
 
@@ -174,6 +214,32 @@ def test_check_pull_requests_rejects_unexpected_payload(
 ) -> None:
     monkeypatch.setattr(
         workflows, "_gh", lambda *args, timeout=30: json.dumps({})
+    )
+    result = check_pull_requests(_app())
+    assert result.state == "error"
+    assert result.message == "gh returned an unexpected pull request list"
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "not a mapping",
+        {"number": 3, "title": "Missing details"},
+        {
+            "number": True,
+            "title": "Bad number",
+            "url": "https://example.com",
+            "headRefName": "head",
+            "baseRefName": "base",
+        },
+    ],
+)
+def test_check_pull_requests_rejects_malformed_entries(
+    entry: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        workflows, "_gh", lambda *args, timeout=30: json.dumps([entry])
     )
     result = check_pull_requests(_app())
     assert result.state == "error"

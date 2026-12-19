@@ -50,13 +50,27 @@ class WorkflowIssue:
 
 
 @dataclass(frozen=True, slots=True)
+class PullRequest:
+    """A summary of one open pull request."""
+
+    number: int
+    title: str
+    url: str
+    author: str
+    head: str
+    base: str
+    draft: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class PullRequestResult:
-    """The number of open pull requests for one application."""
+    """The open pull requests for one application."""
 
     state: Literal["ok", "skipped", "error"] = "skipped"
     count: int = 0
     repo: str | None = None
     message: str | None = None
+    pull_requests: tuple[PullRequest, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

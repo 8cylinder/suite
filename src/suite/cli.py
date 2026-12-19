@@ -14,6 +14,7 @@ from rich import box
 from rich.console import Console, ConsoleOptions, RenderResult
 from rich.markup import escape
 from rich.measure import Measurement
+from rich.rule import Rule
 from rich.segment import Segment
 from rich.table import Table
 from rich.text import Text
@@ -488,6 +489,9 @@ def _cmd_check(
         for row in visible_rows:
             click.echo("\t".join(row))
 
+    if pull_requests:
+        _report_pull_requests(out, err, results, pr_results, tty=tty)
+
     if workflows:
         _report_workflow_issues(out, err, results, workflow_results, tty=tty)
 
@@ -635,6 +639,60 @@ def _check_all(
 
     with ThreadPoolExecutor(max_workers=len(apps)) as pool:
         return list(pool.map(run, apps))
+
+
+def _report_pull_requests(
+    out: Console,
+    err: Console,
+    results: Sequence[CheckResult],
+    pr_results: Mapping[str, PullRequestResult],
+    *,
+    tty: bool,
+) -> None:
+    """Print a grouped synopsis of open pull requests."""
+    groups = [
+        (result, pr_results[result.app.name])
+        for result in results
+        if result.app.name in pr_results
+        and pr_results[result.app.name].pull_requests
+    ]
+    if not groups:
+        return
+
+    console = out if tty else err
+    soft_wrap = not tty
+    console.print("[bold]Pull requests[/bold]", soft_wrap=soft_wrap)
+    for group_index, (result, pr_result) in enumerate(groups):
+        if group_index:
+            console.print(soft_wrap=soft_wrap)
+        repo = pr_result.repo or result.app.remote or "unknown repository"
+        console.print(
+            f"[bold]{escape(result.app.name)}[/bold] ({escape(repo)})",
+            soft_wrap=soft_wrap,
+        )
+        for pr_index, pull_request in enumerate(pr_result.pull_requests):
+            if pr_index:
+                console.print(
+                    Rule(style=CHECK_SECTION_STYLE), soft_wrap=soft_wrap
+                )
+            title = (
+                f"  [bold]#{pull_request.number}[/bold] "
+                f"{escape(pull_request.title)}"
+            )
+            if pull_request.draft:
+                title += " [yellow](draft)[/yellow]"
+            console.print(title, soft_wrap=soft_wrap)
+            console.print(
+                f"    [dim]{escape(pull_request.author)} · "
+                f"{escape(pull_request.head)} → "
+                f"{escape(pull_request.base)}[/dim]",
+                soft_wrap=soft_wrap,
+            )
+            if pull_request.url:
+                console.print(
+                    f"    [cyan]{escape(pull_request.url)}[/cyan]",
+                    soft_wrap=soft_wrap,
+                )
 
 
 def _report_workflow_issues(

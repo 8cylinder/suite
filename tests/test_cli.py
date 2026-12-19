@@ -17,6 +17,7 @@ from suite.errors import SuiteError
 from suite.models import (
     App,
     CheckResult,
+    PullRequest,
     PullRequestResult,
     WorkflowIssue,
     WorkflowResult,
@@ -2500,7 +2501,139 @@ def test_checkall_adds_prs_column(
     assert "Workflows" in output
     assert "PRs" in output
     assert _table_fields(output, "one")[-2:] == ["-", "3"]
+    assert "Pull requests" not in output
     assert authenticated == [True]
+
+
+def test_checkall_groups_pr_synopsis_by_app(
+    config_file: Path,
+    tty_output: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for name in ("zeta", "alpha"):
+        _add_github_app(tmp_path, name)
+    pr_results = {
+        "alpha": PullRequestResult(
+            state="ok",
+            count=1,
+            repo="owner/alpha",
+            pull_requests=(
+                PullRequest(
+                    number=12,
+                    title="Fix login redirect",
+                    url="https://github.com/owner/alpha/pull/12",
+                    author="alice",
+                    head="fix-login",
+                    base="main",
+                ),
+            ),
+        ),
+        "zeta": PullRequestResult(
+            state="ok",
+            count=2,
+            repo="owner/zeta",
+            pull_requests=(
+                PullRequest(
+                    number=21,
+                    title="Add search",
+                    url="https://github.com/owner/zeta/pull/21",
+                    author="bob",
+                    head="search",
+                    base="main",
+                ),
+                PullRequest(
+                    number=22,
+                    title="Draft docs update",
+                    url="https://github.com/owner/zeta/pull/22",
+                    author="carol",
+                    head="docs",
+                    base="main",
+                    draft=True,
+                ),
+            ),
+        ),
+    }
+    monkeypatch.setattr(
+        cli,
+        "check_app",
+        lambda app, *, fetch=True: CheckResult(
+            app=app, upstream="origin/main", branch="main"
+        ),
+    )
+    monkeypatch.setattr(cli, "check_workflows", _skip_workflows)
+    monkeypatch.setattr(
+        cli, "check_pull_requests", lambda app: pr_results[app.name]
+    )
+    monkeypatch.setattr(cli, "check_private", lambda app: False)
+    monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
+    capsys.readouterr()
+
+    assert main(["checkall", "--no-fetch"]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    output = captured.out
+    assert "Pull requests" in output
+    assert output.index("alpha (owner/alpha)") < output.index("#12")
+    assert output.index("#12") < output.index("zeta (owner/zeta)")
+    assert output.index("zeta (owner/zeta)") < output.index("#21")
+    assert "#12" in output
+    assert "Fix login redirect" in output
+    assert "alice · fix-login → main" in output
+    assert "https://github.com/owner/alpha/pull/12" in output
+    assert "#22" in output
+    assert "Draft docs update (draft)" in output
+    assert "carol · docs → main" in output
+    synopsis = output.split("Pull requests", 1)[1]
+    assert len([line for line in synopsis.splitlines() if "─" in line]) == 1
+
+
+def test_checkall_pr_synopsis_goes_to_stderr_when_piped(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _add_github_app(tmp_path, "one")
+    pr_result = PullRequestResult(
+        state="ok",
+        count=1,
+        repo="owner/one",
+        pull_requests=(
+            PullRequest(
+                number=4,
+                title="Fix tests",
+                url="https://github.com/owner/one/pull/4",
+                author="alice",
+                head="fix-tests",
+                base="main",
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        cli,
+        "check_app",
+        lambda app, *, fetch=True: CheckResult(
+            app=app, upstream="origin/main", branch="main"
+        ),
+    )
+    monkeypatch.setattr(cli, "check_workflows", _skip_workflows)
+    monkeypatch.setattr(cli, "check_pull_requests", lambda app: pr_result)
+    monkeypatch.setattr(cli, "check_private", lambda app: False)
+    monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
+    monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
+    capsys.readouterr()
+
+    assert main(["checkall", "--no-fetch"]) == 0
+
+    captured = capsys.readouterr()
+    assert "Pull requests" not in captured.out
+    assert "Pull requests" in captured.err
+    assert "#4 Fix tests" in captured.err
+    assert "alice · fix-tests → main" in captured.err
+    assert "https://github.com/owner/one/pull/4" in captured.err
 
 
 def test_check_pr_piped_output_and_skipped_values(
