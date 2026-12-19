@@ -155,25 +155,12 @@ def cli(ctx: click.Context, color: str) -> None:
     is_flag=True,
     help="add missing applications to ~/.prompt-projects",
 )
-@click.option(
-    "--workflows",
-    is_flag=True,
-    help="check GitHub Actions workflow status",
-)
-@click.option(
-    "--pr",
-    "pull_requests",
-    is_flag=True,
-    help="show the number of open pull requests for each app",
-)
 @click.pass_context
 def check(
     ctx: click.Context,
     app: tuple[str, ...],
     no_fetch: bool,
     update_dot_project: bool,
-    workflows: bool,
-    pull_requests: bool,
 ) -> None:
     """Show changes to commit and commits to pull."""
     ctx.exit(
@@ -183,8 +170,39 @@ def check(
             list(app),
             no_fetch=no_fetch,
             update_dot_project=update_dot_project,
-            workflows=workflows,
-            pull_requests=pull_requests,
+        )
+    )
+
+
+@cli.command(help="check apps, workflows, and pull requests")
+@click.argument("app", nargs=-1, help="only check these applications")
+@click.option(
+    "--no-fetch",
+    is_flag=True,
+    help="use cached remote state instead of running git fetch",
+)
+@click.option(
+    "--update-dot-project",
+    is_flag=True,
+    help="add missing applications to ~/.prompt-projects",
+)
+@click.pass_context
+def checkall(
+    ctx: click.Context,
+    app: tuple[str, ...],
+    no_fetch: bool,
+    update_dot_project: bool,
+) -> None:
+    """Check applications, workflows, and pull requests."""
+    ctx.exit(
+        _cmd_check(
+            ctx,
+            _load_config(ctx),
+            list(app),
+            no_fetch=no_fetch,
+            update_dot_project=update_dot_project,
+            workflows=True,
+            pull_requests=True,
         )
     )
 
@@ -670,13 +688,13 @@ def _report_workflow_issues(
             elif workflow.state == "error":
                 console.print(
                     "  Run `gh auth login`, confirm the repository is "
-                    "accessible, then rerun `suite check --workflows`.",
+                    "accessible, then rerun `suite checkall`.",
                     soft_wrap=soft_wrap,
                 )
             else:
                 console.print(
                     "  Fix the failing step locally and push the fix, then "
-                    "rerun `suite check --workflows`.",
+                    "rerun `suite checkall`.",
                     soft_wrap=soft_wrap,
                 )
 

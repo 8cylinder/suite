@@ -1695,6 +1695,20 @@ def test_subcommand_short_help_flag(
     assert not config_file.exists()
 
 
+def test_checkall_help_lists_shared_options(
+    config_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["checkall", "-h"]) == 0
+
+    output = capsys.readouterr().out
+    assert "Usage: suite checkall" in output
+    assert "--no-fetch" in output
+    assert "--update-dot-project" in output
+    assert "--workflows" not in output
+    assert "--pr" not in output
+    assert not config_file.exists()
+
+
 def test_version_matches_pyproject(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -2041,7 +2055,15 @@ def _add_github_app(tmp_path: Path, name: str, *, kind: str = "app") -> None:
     assert main(args) == 0
 
 
-def test_check_workflows_flag_adds_status_column(
+def _skip_workflows(app: App, *, branch: str | None = None) -> WorkflowResult:
+    return WorkflowResult()
+
+
+def _skip_pull_requests(app: App) -> PullRequestResult:
+    return PullRequestResult()
+
+
+def test_checkall_adds_workflow_and_pr_columns(
     config_file: Path,
     tty_output: None,
     tmp_path: Path,
@@ -2060,8 +2082,13 @@ def test_check_workflows_flag_adds_status_column(
         assert branch == "main"
         return WorkflowResult(state="ok")
 
+    def fake_check_pull_requests(app: App) -> PullRequestResult:
+        return PullRequestResult(state="ok", count=2, repo="owner/one")
+
     monkeypatch.setattr(cli, "check_app", fake_check_app)
     monkeypatch.setattr(cli, "check_workflows", fake_check_workflows)
+    monkeypatch.setattr(cli, "check_pull_requests", fake_check_pull_requests)
+    monkeypatch.setattr(cli, "check_private", lambda app: False)
     monkeypatch.setattr(
         cli,
         "ensure_gh_authenticated",
@@ -2069,11 +2096,12 @@ def test_check_workflows_flag_adds_status_column(
     )
     capsys.readouterr()
 
-    assert main(["check", "--no-fetch", "--workflows"]) == 0
+    assert main(["checkall", "--no-fetch"]) == 0
 
     output = capsys.readouterr().out
     assert "Workflows" in output
-    assert _table_fields(output, "one")[-1] == "✓"
+    assert "PRs" in output
+    assert _table_fields(output, "one")[-2:] == ["✓", "2"]
     assert authenticated == [True]
 
 
@@ -2110,20 +2138,21 @@ def test_check_workflows_checks_all_before_exit(
 
     monkeypatch.setattr(cli, "check_app", fake_check_app)
     monkeypatch.setattr(cli, "check_workflows", fake_check_workflows)
+    monkeypatch.setattr(cli, "check_pull_requests", _skip_pull_requests)
     monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
     monkeypatch.setattr(cli, "check_private", lambda app: False)
     monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
     capsys.readouterr()
 
-    assert main(["check", "--no-fetch", "--workflows"]) == 1
+    assert main(["checkall", "--no-fetch"]) == 1
 
     captured = capsys.readouterr()
     lines = captured.out.splitlines()
     assert sorted(checked) == ["alpha", "zeta"]
     assert [line.split("\t")[0] for line in lines] == ["alpha", "zeta"]
-    assert lines[0].split("\t")[-1] == "x"
-    assert lines[1].split("\t")[-1] == "✓"
-    assert len(lines[0].split("\t")) == 8
+    assert lines[0].split("\t")[-2:] == ["x", "-"]
+    assert lines[1].split("\t")[-2:] == ["✓", "-"]
+    assert len(lines[0].split("\t")) == 9
     assert "Workflow issues" in captured.err
     assert "alpha (owner/alpha)" in captured.err
     assert "CI failed in test / pytest: boom" in captured.err
@@ -2155,7 +2184,7 @@ def test_check_workflows_requires_gh_authentication(
     monkeypatch.setattr(cli, "ensure_gh_authenticated", unauthenticated)
     capsys.readouterr()
 
-    assert main(["check", "--no-fetch", "--workflows"]) == 2
+    assert main(["checkall", "--no-fetch"]) == 2
 
     captured = capsys.readouterr()
     assert "gh auth login" in captured.err
@@ -2196,12 +2225,12 @@ def test_check_workflows_skips_preflight_when_no_github_apps(
     monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
     capsys.readouterr()
 
-    assert main(["check", "--no-fetch", "--workflows"]) == 0
+    assert main(["checkall", "--no-fetch"]) == 0
 
     fields = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
     assert len(fields) == 2
-    assert all(len(row) == 9 for row in fields)
-    assert all(row[-1] == "-" for row in fields)
+    assert all(len(row) == 10 for row in fields)
+    assert all(row[-2:] == ["-", "-"] for row in fields)
 
 
 def test_check_workflows_reports_error_issue(
@@ -2231,18 +2260,20 @@ def test_check_workflows_reports_error_issue(
             ),
         ),
     )
+    monkeypatch.setattr(cli, "check_pull_requests", _skip_pull_requests)
     monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
     monkeypatch.setattr(cli, "check_private", lambda app: False)
     monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
     capsys.readouterr()
 
-    assert main(["check", "--no-fetch", "--workflows"]) == 1
+    assert main(["checkall", "--no-fetch"]) == 1
 
     captured = capsys.readouterr()
-    assert captured.out.splitlines()[0].split("\t")[-1] == "x"
+    assert captured.out.splitlines()[0].split("\t")[-2:] == ["x", "-"]
     assert "one (owner/one)" in captured.err
     assert "could not check workflows: network unavailable" in captured.err
     assert "gh auth login" in captured.err
+    assert "suite checkall" in captured.err
 
 
 def test_check_workflows_prints_issue_details_after_table(
@@ -2279,14 +2310,15 @@ def test_check_workflows_prints_issue_details_after_table(
             ),
         ),
     )
+    monkeypatch.setattr(cli, "check_pull_requests", _skip_pull_requests)
     monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
     monkeypatch.setattr(cli, "check_private", lambda app: False)
     capsys.readouterr()
 
-    assert main(["check", "--no-fetch", "--workflows"]) == 1
+    assert main(["checkall", "--no-fetch"]) == 1
 
     captured = capsys.readouterr()
-    assert _table_fields(captured.out, "one")[-1] == "x"
+    assert _table_fields(captured.out, "one")[-2:] == ["x", "-"]
     assert captured.err == ""
     table_pos = captured.out.index("Workflows")
     issues_pos = captured.out.index("Workflow issues")
@@ -2323,15 +2355,16 @@ def test_check_workflow_cells_cover_states(
     monkeypatch.setattr(
         cli, "check_workflows", lambda app, *, branch=None: states[app.name]
     )
+    monkeypatch.setattr(cli, "check_pull_requests", _skip_pull_requests)
     monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
     monkeypatch.setattr(cli, "check_private", lambda app: False)
     monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
     capsys.readouterr()
 
-    assert main(["check", "--no-fetch", "--workflows"]) == 1
+    assert main(["checkall", "--no-fetch"]) == 1
 
     rows = {
-        line.split("\t")[0]: line.split("\t")[-1]
+        line.split("\t")[0]: line.split("\t")[-2]
         for line in capsys.readouterr().out.splitlines()
     }
     assert rows == {
@@ -2372,6 +2405,7 @@ def test_check_workflows_marks_private_repo_with_red_asterisk(
             private=app.name == "dotfig-store",
         ),
     )
+    monkeypatch.setattr(cli, "check_pull_requests", _skip_pull_requests)
     monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
     monkeypatch.setattr(
         cli,
@@ -2380,9 +2414,7 @@ def test_check_workflows_marks_private_repo_with_red_asterisk(
     )
     capsys.readouterr()
 
-    assert (
-        main(["--color", "always", "check", "--no-fetch", "--workflows"]) == 0
-    )
+    assert main(["--color", "always", "checkall", "--no-fetch"]) == 0
 
     output = capsys.readouterr().out
     plain = _strip_ansi(output)
@@ -2417,6 +2449,7 @@ def test_check_workflows_marks_private_repo_when_piped(
             repo=f"8cylinder/{app.name}",
         ),
     )
+    monkeypatch.setattr(cli, "check_pull_requests", _skip_pull_requests)
     monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
     monkeypatch.setattr(
         cli,
@@ -2426,14 +2459,14 @@ def test_check_workflows_marks_private_repo_when_piped(
     monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
     capsys.readouterr()
 
-    assert main(["check", "--no-fetch", "--workflows"]) == 0
+    assert main(["checkall", "--no-fetch"]) == 0
 
     rows = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
     names = {row[0] for row in rows}
     assert names == {"dotfig-store*", "public-app"}
 
 
-def test_check_pr_flag_adds_prs_column(
+def test_checkall_adds_prs_column(
     config_file: Path,
     tty_output: None,
     tmp_path: Path,
@@ -2451,6 +2484,7 @@ def test_check_pr_flag_adds_prs_column(
         return PullRequestResult(state="ok", count=3, repo="owner/one")
 
     monkeypatch.setattr(cli, "check_app", fake_check_app)
+    monkeypatch.setattr(cli, "check_workflows", _skip_workflows)
     monkeypatch.setattr(cli, "check_pull_requests", fake_check_pull_requests)
     monkeypatch.setattr(cli, "check_private", lambda app: False)
     monkeypatch.setattr(
@@ -2460,12 +2494,12 @@ def test_check_pr_flag_adds_prs_column(
     )
     capsys.readouterr()
 
-    assert main(["check", "--no-fetch", "--pr"]) == 0
+    assert main(["checkall", "--no-fetch"]) == 0
 
     output = capsys.readouterr().out
+    assert "Workflows" in output
     assert "PRs" in output
-    assert "Workflows" not in output
-    assert _table_fields(output, "one")[-1] == "3"
+    assert _table_fields(output, "one")[-2:] == ["-", "3"]
     assert authenticated == [True]
 
 
@@ -2492,21 +2526,22 @@ def test_check_pr_piped_output_and_skipped_values(
     monkeypatch.setattr(
         cli, "check_pull_requests", lambda app: results[app.name]
     )
+    monkeypatch.setattr(cli, "check_workflows", _skip_workflows)
     monkeypatch.setattr(cli, "check_private", lambda app: False)
     monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
     monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
     capsys.readouterr()
 
-    assert main(["check", "--no-fetch", "--pr"]) == 0
+    assert main(["checkall", "--no-fetch"]) == 0
 
     rows = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
     assert [row[0] for row in rows] == ["docs", "one"]
-    assert all(len(row) == 8 for row in rows)
-    assert rows[0][-1] == "-"
-    assert rows[1][-1] == "0"
+    assert all(len(row) == 9 for row in rows)
+    assert rows[0][-2:] == ["-", "-"]
+    assert rows[1][-2:] == ["-", "0"]
 
 
-def test_check_pr_combines_with_workflows(
+def test_checkall_combines_workflows_and_prs(
     config_file: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2541,7 +2576,7 @@ def test_check_pr_combines_with_workflows(
     monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
     capsys.readouterr()
 
-    assert main(["check", "--no-fetch", "--workflows", "--pr"]) == 0
+    assert main(["checkall", "--no-fetch"]) == 0
 
     rows = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
     assert authenticated == [True]
@@ -2571,7 +2606,7 @@ def test_check_pr_requires_gh_authentication(
     monkeypatch.setattr(cli, "ensure_gh_authenticated", unauthenticated)
     capsys.readouterr()
 
-    assert main(["check", "--no-fetch", "--pr"]) == 2
+    assert main(["checkall", "--no-fetch"]) == 2
 
     captured = capsys.readouterr()
     assert "gh auth login" in captured.err
@@ -2601,18 +2636,118 @@ def test_check_pr_reports_warning_without_failing(
             state="error", repo="owner/one", message="network unavailable"
         ),
     )
+    monkeypatch.setattr(cli, "check_workflows", _skip_workflows)
     monkeypatch.setattr(cli, "check_private", lambda app: False)
     monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
     monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
     capsys.readouterr()
 
-    assert main(["check", "--no-fetch", "--pr"]) == 0
+    assert main(["checkall", "--no-fetch"]) == 0
 
     captured = capsys.readouterr()
     assert captured.out.splitlines()[0].split("\t")[-1] == "-"
     assert "one: could not count pull requests: network unavailable" in (
         captured.err
     )
+
+
+@pytest.mark.parametrize("flag", ["--workflows", "--pr"])
+def test_check_rejects_removed_github_flags(
+    flag: str,
+    config_file: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main(["check", flag]) == 2
+    assert "No such option" in capsys.readouterr().err
+
+
+def test_check_does_not_query_github_workflows_or_prs(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _add_github_app(tmp_path, "one")
+
+    def unexpected(*args: object, **kwargs: object) -> None:
+        raise AssertionError("check should not query GitHub workflows or PRs")
+
+    monkeypatch.setattr(
+        cli,
+        "check_app",
+        lambda app, *, fetch=True: CheckResult(
+            app=app, upstream="origin/main", branch="main"
+        ),
+    )
+    monkeypatch.setattr(cli, "check_private", lambda app: False)
+    monkeypatch.setattr(cli, "check_workflows", unexpected)
+    monkeypatch.setattr(cli, "check_pull_requests", unexpected)
+    monkeypatch.setattr(cli, "ensure_gh_authenticated", unexpected)
+    monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
+    capsys.readouterr()
+
+    assert main(["check", "--no-fetch"]) == 0
+
+    output = capsys.readouterr().out
+    assert "Workflows" not in output
+    assert "PRs" not in output
+
+
+def test_checkall_filters_apps_and_updates_dot_project(
+    config_file: Path,
+    tty_output: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+        assert (
+            main(
+                [
+                    "add",
+                    name,
+                    str(tmp_path / name),
+                    "--remote",
+                    f"git@example.com:{name}.git",
+                ]
+            )
+            == 0
+        )
+    checked: list[str] = []
+
+    def fake_check_app(app: App, *, fetch: bool = True) -> CheckResult:
+        checked.append(app.name)
+        return CheckResult(app=app, upstream="origin/main", branch="main")
+
+    monkeypatch.setattr(cli, "check_app", fake_check_app)
+    monkeypatch.setattr(cli, "check_workflows", _skip_workflows)
+    monkeypatch.setattr(cli, "check_pull_requests", _skip_pull_requests)
+    capsys.readouterr()
+
+    assert (
+        main(
+            [
+                "checkall",
+                "one",
+                "--no-fetch",
+                "--update-dot-project",
+            ]
+        )
+        == 0
+    )
+
+    captured = capsys.readouterr()
+    assert checked == ["one"]
+    assert "Added 1 project to ~/.prompt-projects" in captured.out
+    fields = _table_fields(captured.out, "one")
+    assert fields[2] == "✓"
+    assert fields[-2:] == ["-", "-"]
+    assert "Workflows" in captured.out
+    assert "PRs" in captured.out
 
 
 def test_plain_check_marks_private_github_repo(

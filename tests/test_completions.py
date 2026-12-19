@@ -375,4 +375,8 @@ def test_cli_completions_exits_zero(
     assert path.is_file()
     assert result.stdout.strip() == str(path)
     assert "source" in result.stderr
-    assert "suite" in path.read_text(encoding="utf-8")
+    script = path.read_text(encoding="utf-8")
+    assert "suite" in script
+    assert "checkall" in script
+    assert "--workflows" not in script
+    assert "--pr" not in script
