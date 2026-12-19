@@ -2587,7 +2587,8 @@ def test_checkall_groups_pr_synopsis_by_app(
     assert "Draft docs update (draft)" in output
     assert "carol · docs → main" in output
     synopsis = output.split("Pull requests", 1)[1]
-    assert len([line for line in synopsis.splitlines() if "─" in line]) == 1
+    assert "─" not in synopsis
+    assert "\n\n  #22 Draft docs update (draft)" in synopsis
 
 
 def test_checkall_pr_synopsis_goes_to_stderr_when_piped(

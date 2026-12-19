@@ -14,7 +14,6 @@ from rich import box
 from rich.console import Console, ConsoleOptions, RenderResult
 from rich.markup import escape
 from rich.measure import Measurement
-from rich.rule import Rule
 from rich.segment import Segment
 from rich.table import Table
 from rich.text import Text
@@ -672,9 +671,7 @@ def _report_pull_requests(
         )
         for pr_index, pull_request in enumerate(pr_result.pull_requests):
             if pr_index:
-                console.print(
-                    Rule(style=CHECK_SECTION_STYLE), soft_wrap=soft_wrap
-                )
+                console.print(soft_wrap=soft_wrap)
             title = (
                 f"  [bold]#{pull_request.number}[/bold] "
                 f"{escape(pull_request.title)}"
