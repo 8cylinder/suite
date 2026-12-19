@@ -177,6 +177,19 @@ def check_pull_requests(app: App) -> PullRequestResult:
     )
 
 
+def merge_pull_request(repo: str, number: int) -> None:
+    """Merge an open pull request."""
+    try:
+        _gh("pr", "merge", str(number), "--repo", repo, "--merge")
+    except _GhError as exc:
+        lines = [line.strip() for line in str(exc).splitlines() if line.strip()]
+        first = lines[0] if lines else "unknown error"
+        raise SuiteError(
+            f"could not merge pull request #{number}: "
+            f"{_shorten(first, MAX_SUMMARY)}"
+        ) from exc
+
+
 def _parse_pull_requests(
     payload: object,
 ) -> tuple[PullRequest, ...] | None:

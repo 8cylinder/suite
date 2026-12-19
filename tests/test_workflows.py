@@ -16,6 +16,7 @@ from suite.workflows import (
     check_workflows,
     ensure_gh_authenticated,
     github_repo,
+    merge_pull_request,
 )
 
 
@@ -244,6 +245,33 @@ def test_check_pull_requests_rejects_malformed_entries(
     result = check_pull_requests(_app())
     assert result.state == "error"
     assert result.message == "gh returned an unexpected pull request list"
+
+
+def test_merge_pull_request_merges_with_merge_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str, timeout: int = 30) -> str:
+        calls.append(args)
+        return ""
+
+    monkeypatch.setattr(workflows, "_gh", fake_gh)
+    merge_pull_request("owner/repo", 3)
+    assert calls == [("pr", "merge", "3", "--repo", "owner/repo", "--merge")]
+
+
+def test_merge_pull_request_reports_gh_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(*args: str, timeout: int = 30) -> str:
+        raise workflows._GhError("not mergeable\nextra detail")
+
+    monkeypatch.setattr(workflows, "_gh", fail)
+    with pytest.raises(
+        SuiteError, match="could not merge pull request #3: not mergeable"
+    ):
+        merge_pull_request("owner/repo", 3)
 
 
 def test_check_workflows_skips_misc_and_non_github() -> None:

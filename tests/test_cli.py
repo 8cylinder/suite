@@ -1705,6 +1705,7 @@ def test_checkall_help_lists_shared_options(
     assert "Usage: suite checkall" in output
     assert "--no-fetch" in output
     assert "--update-dot-project" in output
+    assert "--merge-pr" in output
     assert "--workflows" not in output
     assert "--pr" not in output
     assert not config_file.exists()
@@ -2637,6 +2638,175 @@ def test_checkall_pr_synopsis_goes_to_stderr_when_piped(
     assert "https://github.com/owner/one/pull/4" in captured.err
 
 
+def _pr_result(*pull_requests: PullRequest) -> PullRequestResult:
+    return PullRequestResult(
+        state="ok",
+        count=len(pull_requests),
+        repo="owner/one",
+        pull_requests=pull_requests,
+    )
+
+
+def _pr(number: int, title: str, *, draft: bool = False) -> PullRequest:
+    return PullRequest(
+        number=number,
+        title=title,
+        url=f"https://github.com/owner/one/pull/{number}",
+        author="alice",
+        head=f"branch-{number}",
+        base="main",
+        draft=draft,
+    )
+
+
+def test_checkall_merge_pr_prompts_and_merges_selected(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _add_github_app(tmp_path, "one")
+    prompts: list[tuple[str, bool]] = []
+    answers = iter([True, False])
+
+    def fake_confirm(message: str, *, default: bool = False) -> bool:
+        prompts.append((message, default))
+        return next(answers)
+
+    merged: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        cli,
+        "check_app",
+        lambda app, *, fetch=True: CheckResult(
+            app=app, upstream="origin/main", branch="main"
+        ),
+    )
+    monkeypatch.setattr(cli, "check_workflows", _skip_workflows)
+    monkeypatch.setattr(
+        cli,
+        "check_pull_requests",
+        lambda app: _pr_result(
+            _pr(1, "First change"), _pr(2, "Draft change", draft=True)
+        ),
+    )
+    monkeypatch.setattr(cli, "check_private", lambda app: False)
+    monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
+    monkeypatch.setattr(cli.click, "confirm", fake_confirm)
+    monkeypatch.setattr(
+        cli,
+        "merge_pull_request",
+        lambda repo, number: merged.append((repo, number)),
+    )
+    capsys.readouterr()
+
+    assert main(["checkall", "--no-fetch", "--merge-pr"]) == 0
+
+    captured = capsys.readouterr()
+    assert prompts == [
+        ("Merge one #1 First change?", False),
+        ("Merge one #2 Draft change (draft)?", False),
+    ]
+    assert merged == [("owner/one", 1)]
+    assert "Merged one #1." in captured.out
+    assert "Skipped one #2." in captured.out
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, cli.click.Abort])
+def test_checkall_merge_pr_exits_loop_on_interrupt(
+    interrupt: type[BaseException],
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _add_github_app(tmp_path, "one")
+    prompt_count = 0
+
+    def fake_confirm(message: str, *, default: bool = False) -> bool:
+        nonlocal prompt_count
+        prompt_count += 1
+        if prompt_count == 2:
+            raise interrupt
+        return True
+
+    merged: list[int] = []
+    monkeypatch.setattr(
+        cli,
+        "check_app",
+        lambda app, *, fetch=True: CheckResult(
+            app=app, upstream="origin/main", branch="main"
+        ),
+    )
+    monkeypatch.setattr(cli, "check_workflows", _skip_workflows)
+    monkeypatch.setattr(
+        cli,
+        "check_pull_requests",
+        lambda app: _pr_result(
+            _pr(1, "First"), _pr(2, "Second"), _pr(3, "Third")
+        ),
+    )
+    monkeypatch.setattr(cli, "check_private", lambda app: False)
+    monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
+    monkeypatch.setattr(cli.click, "confirm", fake_confirm)
+    monkeypatch.setattr(
+        cli,
+        "merge_pull_request",
+        lambda repo, number: merged.append(number),
+    )
+    capsys.readouterr()
+
+    assert main(["checkall", "--no-fetch", "--merge-pr"]) == 1
+
+    captured = capsys.readouterr()
+    assert prompt_count == 2
+    assert merged == [1]
+    assert "Merged one #1." in captured.out
+    assert "Merge cancelled." in captured.err
+
+
+def test_checkall_merge_pr_reports_failure_and_continues(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _add_github_app(tmp_path, "one")
+    merged: list[int] = []
+
+    def fake_merge(repo: str, number: int) -> None:
+        merged.append(number)
+        if number == 1:
+            raise SuiteError("could not merge pull request #1: not mergeable")
+
+    monkeypatch.setattr(
+        cli,
+        "check_app",
+        lambda app, *, fetch=True: CheckResult(
+            app=app, upstream="origin/main", branch="main"
+        ),
+    )
+    monkeypatch.setattr(cli, "check_workflows", _skip_workflows)
+    monkeypatch.setattr(
+        cli,
+        "check_pull_requests",
+        lambda app: _pr_result(_pr(1, "First"), _pr(2, "Second")),
+    )
+    monkeypatch.setattr(cli, "check_private", lambda app: False)
+    monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
+    monkeypatch.setattr(
+        cli.click, "confirm", lambda message, *, default=False: True
+    )
+    monkeypatch.setattr(cli, "merge_pull_request", fake_merge)
+    capsys.readouterr()
+
+    assert main(["checkall", "--no-fetch", "--merge-pr"]) == 1
+
+    captured = capsys.readouterr()
+    assert merged == [1, 2]
+    assert "could not merge pull request #1: not mergeable" in captured.err
+    assert "Merged one #2." in captured.out
+
+
 def test_check_pr_piped_output_and_skipped_values(
     config_file: Path,
     tmp_path: Path,
@@ -2785,7 +2955,7 @@ def test_check_pr_reports_warning_without_failing(
     )
 
 
-@pytest.mark.parametrize("flag", ["--workflows", "--pr"])
+@pytest.mark.parametrize("flag", ["--workflows", "--pr", "--merge-pr"])
 def test_check_rejects_removed_github_flags(
     flag: str,
     config_file: Path,

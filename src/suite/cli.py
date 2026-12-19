@@ -37,6 +37,7 @@ from .workflows import (
     check_workflows,
     ensure_gh_authenticated,
     github_repo,
+    merge_pull_request,
 )
 
 CHECK_HEADERS = (
@@ -186,12 +187,18 @@ def check(
     is_flag=True,
     help="add missing applications to ~/.prompt-projects",
 )
+@click.option(
+    "--merge-pr",
+    is_flag=True,
+    help="prompt to merge each open pull request",
+)
 @click.pass_context
 def checkall(
     ctx: click.Context,
     app: tuple[str, ...],
     no_fetch: bool,
     update_dot_project: bool,
+    merge_pr: bool,
 ) -> None:
     """Check applications, workflows, and pull requests."""
     ctx.exit(
@@ -203,6 +210,7 @@ def checkall(
             update_dot_project=update_dot_project,
             workflows=True,
             pull_requests=True,
+            merge_pr=merge_pr,
         )
     )
 
@@ -389,6 +397,7 @@ def _cmd_check(
     update_dot_project: bool = False,
     workflows: bool = False,
     pull_requests: bool = False,
+    merge_pr: bool = False,
 ) -> int:
     if names:
         known = {app.name for app in config.apps}
@@ -515,10 +524,18 @@ def _cmd_check(
                 soft_wrap=True,
             )
 
+    merge_failed = False
+    if pull_requests and merge_pr:
+        merge_failed = _merge_pull_requests(out, err, results, pr_results)
+
     workflow_problem = any(
         workflow.has_problem for workflow in workflow_results.values()
     )
-    if any(result.has_problem for result in results) or workflow_problem:
+    if (
+        any(result.has_problem for result in results)
+        or workflow_problem
+        or merge_failed
+    ):
         return 1
     return 0
 
@@ -638,6 +655,51 @@ def _check_all(
 
     with ThreadPoolExecutor(max_workers=len(apps)) as pool:
         return list(pool.map(run, apps))
+
+
+def _merge_pull_requests(
+    out: Console,
+    err: Console,
+    results: Sequence[CheckResult],
+    pr_results: Mapping[str, PullRequestResult],
+) -> bool:
+    """Prompt to merge each open pull request; report failures."""
+    failed = False
+    try:
+        for result in results:
+            pr_result = pr_results.get(result.app.name)
+            if pr_result is None or pr_result.repo is None:
+                continue
+            for pull_request in pr_result.pull_requests:
+                label = (
+                    f"{result.app.name} #{pull_request.number} "
+                    f"{pull_request.title}"
+                )
+                if pull_request.draft:
+                    label += " (draft)"
+                if not click.confirm(f"Merge {label}?", default=False):
+                    out.print(
+                        f"Skipped {escape(result.app.name)} "
+                        f"#{pull_request.number}."
+                    )
+                    continue
+                try:
+                    merge_pull_request(pr_result.repo, pull_request.number)
+                except SuiteError as exc:
+                    err.print(
+                        f"[red]error:[/red] {escape(result.app.name)}: "
+                        f"{escape(str(exc))}",
+                        soft_wrap=True,
+                    )
+                    failed = True
+                    continue
+                out.print(
+                    f"Merged {escape(result.app.name)} #{pull_request.number}."
+                )
+    except (click.Abort, KeyboardInterrupt):
+        err.print("[yellow]Merge cancelled.[/yellow]", soft_wrap=True)
+        return True
+    return failed
 
 
 def _report_pull_requests(
