@@ -176,6 +176,13 @@ counts use the application's configured GitHub remote and the `gh` CLI.
 Lookup failures are reported as warnings and do not by themselves make
 `checkall` exit `1`.
 
+When open pull requests are found, `suite checkall` prints a **Pull requests**
+section below the table, grouped by application. Each entry shows the pull
+request number and title, a `(draft)` marker when applicable, its author,
+source and target branches, and its URL. A dim horizontal rule separates each
+pull request. Piped output writes this section to stderr so the tab-separated
+rows stay clean.
+
 The **App** column adds a red `*` after the name of an application whose
 configured remote is a private GitHub repository (for example
 `dotfig-store*`). Visibility is checked with `gh repo view` for every

@@ -8,10 +8,10 @@
 
 `suite` keeps a local TOML database of your applications and checks each
 application for uncommitted changes, commits waiting to be pulled, and
-installed bash completions. `suite checkall` runs the same checks and also
-inspects GitHub Actions workflow status and counts open pull requests using
-the `gh` CLI. `suite update` fast-forwards clean applications with remote
-updates, optionally running `make install`.
+installed bash completions. `suite checkall` runs the same checks, inspects
+GitHub Actions workflow status, and summarizes open pull requests grouped by
+application using the `gh` CLI. `suite update` fast-forwards clean
+applications with remote updates, optionally running `make install`.
 
 Running `suite` without a command is the same as `suite check`.
 
