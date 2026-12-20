@@ -6,7 +6,6 @@ import os
 import re
 import shlex
 import shutil
-import subprocess
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -16,27 +15,34 @@ from typing import Any
 import click
 from click import types as click_types
 
-MIN_BASH = (4, 4)
 SCRIPT_SUFFIX = ".bash"
+
+_ParamType = Any
 
 
 @dataclass
 class _OptionSpec:
+    """Completion metadata for one option."""
+
     key: str
     opts: tuple[str, ...]
     takes_value: bool
     nargs: int
-    param_type: click.ParamType[Any]
+    param_type: _ParamType
 
 
 @dataclass
 class _ArgumentSpec:
-    param_type: click.ParamType[Any]
+    """Completion metadata for one positional argument."""
+
+    param_type: _ParamType
     nargs: int
 
 
 @dataclass
 class _CommandSpec:
+    """Completion metadata for one command in the click tree."""
+
     function: str
     name: str
     options: list[_OptionSpec] = field(default_factory=list)
@@ -46,11 +52,14 @@ class _CommandSpec:
 
 @dataclass
 class _Generator:
+    """Build completion metadata from a click command tree."""
+
     prog_name: str
     next_id: int = 1
 
     @property
     def root_function(self) -> str:
+        """Return the shell function name registered with bash."""
         return f"_{_sanitize(self.prog_name)}_complete"
 
     def _build(
@@ -60,6 +69,7 @@ class _Generator:
         *,
         root: bool = False,
     ) -> _CommandSpec:
+        """Recursively collect completion metadata for one command."""
         if root:
             function = self.root_function
         else:
@@ -75,10 +85,6 @@ class _Generator:
                 settings.get("help_option_names", ["--help"])
             ),
         )
-        context.help_option_names = list(
-            settings.get("help_option_names", ["--help"])
-        )
-
         options: list[click.Option] = [
             param
             for param in command.params
@@ -148,6 +154,7 @@ def generate_bash(group: click.Command, prog_name: str, version: str) -> str:
 
 
 def _prefix_function(prog_name: str) -> str:
+    """Return the helper that prefixes values for --option=value."""
     return f"""\
 _{_sanitize(prog_name)}_prefix_results() {{
     local _prefix=$1
@@ -220,47 +227,17 @@ def _completion_dir() -> Path:
 
 
 def _bash_warning() -> str | None:
-    bash = shutil.which("bash")
-    if bash is None:
+    """Return a warning when bash is unavailable."""
+    if shutil.which("bash") is None:
         return (
             "bash was not found; the completion script still works "
             "when sourced from bash >= 4.4."
-        )
-    try:
-        result = subprocess.run(
-            [
-                bash,
-                "-c",
-                'printf "%s.%s" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}"',
-            ],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return (
-            "could not determine the bash version; the completion "
-            "script requires bash >= 4.4."
-        )
-    found = result.stdout.strip()
-    try:
-        major_text, minor_text = found.split(".", 1)
-        major, minor = int(major_text), int(minor_text)
-    except ValueError:
-        return (
-            f"could not parse the bash version {found!r}; the "
-            "completion script requires bash >= 4.4."
-        )
-    if (major, minor) < MIN_BASH:
-        return (
-            f"bash {found} is older than 4.4; install a newer bash "
-            "to use this completion script."
         )
     return None
 
 
 def _walk(spec: _CommandSpec) -> list[_CommandSpec]:
+    """Return a command and all of its descendants."""
     result = [spec]
     for child in spec.children:
         result.extend(_walk(child))
@@ -270,6 +247,7 @@ def _walk(spec: _CommandSpec) -> list[_CommandSpec]:
 def _render_function(
     spec: _CommandSpec, prog_name: str, *, is_root: bool
 ) -> list[str]:
+    """Render the bash completion function for one command."""
     safe_name = _sanitize(prog_name)
     pending = f"_{safe_name}_pending"
     pending_index = f"{pending}_index"
@@ -348,7 +326,7 @@ def _render_function(
     lines.append("    done")
     lines.append("")
 
-    lines.extend(_render_equals_completion(value_options, prog_name, pending))
+    lines.extend(_render_equals_completion(value_options, prog_name))
     lines.append("")
     lines.append("    if (( no_opts == 0 )); then")
     lines.append("        if [[ $cur == -* ]]; then")
@@ -391,8 +369,8 @@ def _render_function(
 def _render_equals_completion(
     options: Sequence[_OptionSpec],
     prog_name: str,
-    pending: str,
 ) -> list[str]:
+    """Render completion for --option=value forms."""
     lines = [
         "    if [[ $no_opts -eq 0 && $cur == --*=* ]]; then",
         "        _opt=${cur%%=*}",
@@ -425,6 +403,7 @@ def _render_pending_completion(
     pending: str,
     pending_index: str,
 ) -> list[str]:
+    """Render completion for a value following a separate option."""
     lines = [
         f"    if [[ -n ${pending} ]]; then",
         f'        case "${pending}:${pending_index}" in',
@@ -454,6 +433,7 @@ def _render_pending_completion(
 def _render_positionals(
     arguments: Sequence[_ArgumentSpec],
 ) -> list[str]:
+    """Render completion for positional arguments."""
     if not arguments:
         return []
     lines = ["    case $positionals in"]
@@ -491,7 +471,8 @@ def _render_positionals(
     return lines
 
 
-def _value_lines(param_type: click.ParamType[Any], indent: str) -> list[str]:
+def _value_lines(param_type: _ParamType, indent: str) -> list[str]:
+    """Render completion lines for a click parameter type."""
     if isinstance(param_type, click.Choice):
         choices = " ".join(
             shlex.quote(str(choice)) for choice in param_type.choices
@@ -523,6 +504,7 @@ def _value_lines(param_type: click.ParamType[Any], indent: str) -> list[str]:
 
 
 def _file_lines(indent: str) -> list[str]:
+    """Render file completion lines."""
     return [
         f"{indent}if declare -F _filedir >/dev/null; then",
         f"{indent}    _filedir",
@@ -533,6 +515,7 @@ def _file_lines(indent: str) -> list[str]:
 
 
 def _directory_lines(indent: str) -> list[str]:
+    """Render directory completion lines."""
     return [
         f"{indent}if declare -F _filedir >/dev/null; then",
         f"{indent}    _filedir -d",
@@ -542,13 +525,13 @@ def _directory_lines(indent: str) -> list[str]:
     ]
 
 
-def _narrow(
-    param_type: click.ParamType[Any], index: int
-) -> click.ParamType[Any]:
+def _narrow(param_type: _ParamType, index: int) -> _ParamType:
+    """Return the parameter type for one tuple element."""
     if isinstance(param_type, click.Tuple) and param_type.types:
         return param_type.types[min(index, len(param_type.types) - 1)]
     return param_type
 
 
 def _sanitize(name: str) -> str:
+    """Return a safe bash function-name component."""
     return re.sub(r"[^A-Za-z0-9_]", "_", name)

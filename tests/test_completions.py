@@ -4,7 +4,6 @@ import os
 import shlex
 import subprocess
 from pathlib import Path
-from types import SimpleNamespace
 
 import click
 import pytest
@@ -325,22 +324,18 @@ def test_tuple_option_completion_does_not_crash(
     _complete(path, ["demo", "--point", "1", ""])
 
 
-def test_old_bash_warning(
+def test_no_warning_when_bash_is_available(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    monkeypatch.delenv("BASH_COMPLETION_USER_DIR", raising=False)
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     monkeypatch.setattr(completions.shutil, "which", lambda _name: "/bin/bash")
-    monkeypatch.setattr(
-        completions.subprocess,
-        "run",
-        lambda *args, **kwargs: SimpleNamespace(stdout="3.2"),
-    )
 
     install_bash_completion(demo, "demo", "1.2.3")
 
-    assert "older than 4.4" in capsys.readouterr().err
+    assert "warning:" not in capsys.readouterr().err
 
 
 def test_missing_bash_warning(
