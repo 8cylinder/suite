@@ -8,7 +8,12 @@ import pytest
 
 from suite import git as git_module
 from suite.errors import SuiteError
-from suite.git import check_app, get_remote_url, pull_app
+from suite.git import (
+    check_app,
+    get_remote_url,
+    has_gitleaks_pre_commit,
+    pull_app,
+)
 from suite.models import App
 
 
@@ -103,6 +108,100 @@ def test_commits_to_pull_require_fetch(
     local = check_app(App(name="demo", local_dir=clone), fetch=False)
     assert local.behind == 1
     assert local.ahead == 1
+
+
+def _write_hook(path: Path, contents: str, *, executable: bool = True) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(contents, encoding="utf-8")
+    path.chmod(0o755 if executable else 0o644)
+
+
+def test_gitleaks_pre_commit_in_default_hooks_dir(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-b", "main")
+    _write_hook(
+        repo / ".git" / "hooks" / "pre-commit",
+        "#!/bin/sh\nexec gitleaks git --staged\n",
+    )
+
+    assert has_gitleaks_pre_commit(repo)
+
+
+def test_gitleaks_pre_commit_in_configured_hooks_path(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-b", "main")
+    git(repo, "config", "core.hooksPath", ".githooks")
+    _write_hook(
+        repo / ".githooks" / "pre-commit",
+        "#!/usr/bin/env bash\nexec gitleaks git --staged --redact\n",
+    )
+
+    assert has_gitleaks_pre_commit(repo)
+
+
+def test_gitleaks_pre_commit_requires_configured_hooks_path(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-b", "main")
+    _write_hook(
+        repo / ".githooks" / "pre-commit",
+        "#!/bin/sh\nexec gitleaks git --staged\n",
+    )
+
+    assert not has_gitleaks_pre_commit(repo)
+
+
+def test_gitleaks_pre_commit_requires_executable_hook(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-b", "main")
+    _write_hook(
+        repo / ".git" / "hooks" / "pre-commit",
+        "#!/bin/sh\nexec gitleaks git --staged\n",
+        executable=False,
+    )
+
+    assert not has_gitleaks_pre_commit(repo)
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        "#!/bin/sh\nexit 0\n",
+        "#!/bin/sh\n# exec gitleaks git --staged\nexit 0\n",
+        "#!/bin/sh\necho gitleaks\nexit 0\n",
+        "#!/bin/sh\ngitleaks version\nexit 0\n",
+        "#!/bin/sh\nif ! command -v gitleaks; then exit 1; fi\nexit 0\n",
+    ],
+)
+def test_gitleaks_pre_commit_ignores_non_scanning_hooks(
+    tmp_path: Path, contents: str
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-b", "main")
+    _write_hook(repo / ".git" / "hooks" / "pre-commit", contents)
+
+    assert not has_gitleaks_pre_commit(repo)
+
+
+def test_gitleaks_pre_commit_without_git(tmp_path: Path) -> None:
+    assert not has_gitleaks_pre_commit(tmp_path)
+
+
+def test_gitleaks_pre_commit_reports_os_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise OSError("boom")
+
+    monkeypatch.setattr(git_module, "_git", fail)
+
+    assert not has_gitleaks_pre_commit(tmp_path)
 
 
 def test_remote_url_prefers_origin(repositories: tuple[Path, Path]) -> None:

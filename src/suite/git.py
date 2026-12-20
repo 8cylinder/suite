@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -10,6 +12,11 @@ CLONE_TIMEOUT = 300
 FETCH_TIMEOUT = 60
 GIT_TIMEOUT = 30
 PULL_TIMEOUT = 300
+
+_GITLEAKS_COMMAND_RE = re.compile(
+    r"(?:^|[;|&(`]|\b(?:exec|command|then|do|else|if|elif|while|until|!)\b)"
+    r"\s*(?:[^\s;&|()`]*/)?gitleaks\s+(?!version\b)\S"
+)
 
 
 def check_app(app: App, *, fetch: bool = True) -> CheckResult:
@@ -106,6 +113,36 @@ def _check_app(app: App, *, fetch: bool) -> CheckResult:
         upstream=upstream,
         fetch_error=fetch_error,
     )
+
+
+def has_gitleaks_pre_commit(path: Path) -> bool:
+    """Report whether ``path`` has an effective pre-commit hook for gitleaks."""
+    try:
+        hooks = _git(path, "rev-parse", "--git-path", "hooks")
+        output = hooks.stdout.strip()
+        if hooks.returncode != 0 or not output:
+            return False
+        hooks_dir = Path(output)
+        if not hooks_dir.is_absolute():
+            hooks_dir = path / hooks_dir
+        hook = hooks_dir / "pre-commit"
+        if not hook.is_file() or not os.access(hook, os.X_OK):
+            return False
+        contents = hook.read_text(encoding="utf-8", errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return _hook_runs_gitleaks(contents)
+
+
+def _hook_runs_gitleaks(contents: str) -> bool:
+    """Return True when shell hook contents invoke gitleaks."""
+    for raw_line in contents.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if _GITLEAKS_COMMAND_RE.search(line):
+            return True
+    return False
 
 
 def get_remote_url(path: Path) -> str | None:

@@ -27,7 +27,13 @@ from .config import (
     stored_path,
 )
 from .errors import SuiteError
-from .git import check_app, clone_app, get_remote_url, pull_app
+from .git import (
+    check_app,
+    clone_app,
+    get_remote_url,
+    has_gitleaks_pre_commit,
+    pull_app,
+)
 from .make import has_install, run_install
 from .models import App, CheckResult, PullRequestResult, WorkflowResult
 from .prompt_projects import (
@@ -54,6 +60,7 @@ CHECK_HEADERS = (
     "To push",
     "To pull",
     "Detail",
+    "Gitleaks",
     "Workflows",
     "PRs",
 )
@@ -180,7 +187,7 @@ def check(
     )
 
 
-@cli.command(help="check apps, workflows, and pull requests")
+@cli.command(help="check apps, commit hooks, workflows, and pull requests")
 @click.argument("app", nargs=-1, help="only check these applications")
 @click.option(
     "--no-fetch",
@@ -205,7 +212,7 @@ def checkall(
     update_dot_project: bool,
     merge_pr: bool,
 ) -> None:
-    """Check applications, workflows, and pull requests."""
+    """Check applications, commit hooks, workflows, and pull requests."""
     ctx.exit(
         _cmd_check(
             ctx,
@@ -459,6 +466,7 @@ def _cmd_check(
                 fetch=not no_fetch,
                 workflows=workflows,
                 pull_requests=pull_requests,
+                gitleaks=workflows,
             )
     else:
         checked = _check_all(
@@ -466,16 +474,20 @@ def _cmd_check(
             fetch=not no_fetch,
             workflows=workflows,
             pull_requests=pull_requests,
+            gitleaks=workflows,
         )
-    results = [result for result, _, _ in checked]
+    results = [result for result, _, _, _ in checked]
+    gitleaks_results = {
+        result.app.name: configured for result, _, _, configured in checked
+    }
     workflow_results = {
         result.app.name: workflow
-        for result, workflow, _ in checked
+        for result, workflow, _, _ in checked
         if workflow is not None
     }
     pr_results = {
         result.app.name: pull_request
-        for result, _, pull_request in checked
+        for result, _, pull_request, _ in checked
         if pull_request is not None
     }
     results.sort(key=lambda result: _app_sort_key(result.app))
@@ -487,17 +499,35 @@ def _cmd_check(
             None
             if result.app.kind == "misc"
             else has_bash_completion(result.app.name),
+            gitleaks_results.get(result.app.name),
             workflow_results.get(result.app.name),
             pr_results.get(result.app.name),
         )
         for result in results
     ]
     rows = [
-        _check_row(result, listed, has_completion, workflow, pull_request)
-        for result, listed, has_completion, workflow, pull_request in entries
+        _check_row(
+            result,
+            listed,
+            has_completion,
+            gitleaks_configured,
+            workflow,
+            pull_request,
+        )
+        for (
+            result,
+            listed,
+            has_completion,
+            gitleaks_configured,
+            workflow,
+            pull_request,
+        ) in entries
     ]
     columns = _column_indices(
-        rows, include_workflows=workflows, include_prs=pull_requests
+        rows,
+        include_gitleaks=workflows,
+        include_workflows=workflows,
+        include_prs=pull_requests,
     )
     headers = tuple(CHECK_HEADERS[column] for column in columns)
     visible_rows = [tuple(row[column] for column in columns) for row in rows]
@@ -572,7 +602,7 @@ def _cmd_update(ctx: click.Context, config: Config) -> int:
             checked = _check_all(apps, fetch=True)
     else:
         checked = _check_all(apps, fetch=True)
-    results = [result for result, _, _ in checked]
+    results = [result for result, _, _, _ in checked]
     results.sort(key=lambda result: _app_sort_key(result.app))
 
     for result in results:
@@ -648,14 +678,27 @@ def _check_all(
     fetch: bool,
     workflows: bool = False,
     pull_requests: bool = False,
-) -> list[tuple[CheckResult, WorkflowResult | None, PullRequestResult | None]]:
+    gitleaks: bool = False,
+) -> list[
+    tuple[
+        CheckResult,
+        WorkflowResult | None,
+        PullRequestResult | None,
+        bool | None,
+    ]
+]:
     """Check every application concurrently, preserving the input order."""
     if not apps:
         return []
 
     def run(
         app: App,
-    ) -> tuple[CheckResult, WorkflowResult | None, PullRequestResult | None]:
+    ) -> tuple[
+        CheckResult,
+        WorkflowResult | None,
+        PullRequestResult | None,
+        bool | None,
+    ]:
         result = check_app(app, fetch=fetch)
         private = check_private(app)
         if workflows:
@@ -666,7 +709,10 @@ def _check_all(
         else:
             workflow = WorkflowResult(private=private)
         pr_result = check_pull_requests(app) if pull_requests else None
-        return result, workflow, pr_result
+        gitleaks_configured: bool | None = None
+        if gitleaks and result.state == "ok" and app.kind != "misc":
+            gitleaks_configured = has_gitleaks_pre_commit(app.local_dir)
+        return result, workflow, pr_result, gitleaks_configured
 
     with ThreadPoolExecutor(max_workers=len(apps)) as pool:
         return list(pool.map(run, apps))
@@ -834,6 +880,7 @@ def _report_workflow_issues(
 def _column_indices(
     rows: Sequence[tuple[str, ...]],
     *,
+    include_gitleaks: bool = False,
     include_workflows: bool,
     include_prs: bool = False,
 ) -> list[int]:
@@ -841,10 +888,12 @@ def _column_indices(
     columns = list(range(7))
     if any(row[7] for row in rows):
         columns.append(7)
-    if include_workflows:
+    if include_gitleaks:
         columns.append(8)
-    if include_prs:
+    if include_workflows:
         columns.append(9)
+    if include_prs:
+        columns.append(10)
     return columns
 
 
@@ -882,6 +931,7 @@ def _check_table(
             CheckResult,
             bool,
             bool | None,
+            bool | None,
             WorkflowResult | None,
             PullRequestResult | None,
         ]
@@ -903,11 +953,23 @@ def _check_table(
     for header in headers:
         table.add_column(header, no_wrap=header in ("Detail", "Workflows"))
     for index, (
-        (result, listed, has_completion, workflow, pull_request),
+        (
+            result,
+            listed,
+            has_completion,
+            gitleaks_configured,
+            workflow,
+            pull_request,
+        ),
         row,
     ) in enumerate(zip(entries, rows, strict=True)):
         full_styles = _check_styles(
-            result, listed, has_completion, workflow, pull_request
+            result,
+            listed,
+            has_completion,
+            gitleaks_configured,
+            workflow,
+            pull_request,
         )
         styles = [full_styles[column] for column in columns]
         cells: list[Text] = []
@@ -945,6 +1007,12 @@ def _workflow_cell(workflow: WorkflowResult | None) -> str:
     return "x"
 
 
+def _gitleaks_cell(configured: bool | None) -> str:
+    if configured is None:
+        return "-"
+    return "✓" if configured else "x"
+
+
 def _pr_cell(pull_request: PullRequestResult | None) -> str:
     if pull_request is None or pull_request.state != "ok":
         return "-"
@@ -968,9 +1036,10 @@ def _check_row(
     result: CheckResult,
     listed: bool,
     has_completion: bool | None,
+    gitleaks_configured: bool | None = None,
     workflow: WorkflowResult | None = None,
     pull_request: PullRequestResult | None = None,
-) -> tuple[str, str, str, str, str, str, str, str, str, str]:
+) -> tuple[str, ...]:
     name = result.app.name
     if workflow is not None and workflow.private:
         name = f"{name}*"
@@ -979,6 +1048,7 @@ def _check_row(
     completion = (
         "-" if has_completion is None else ("✓" if has_completion else "x")
     )
+    gitleaks_cell = _gitleaks_cell(gitleaks_configured)
     workflow_cell = _workflow_cell(workflow)
     pr_cell = _pr_cell(pull_request)
     if result.state == "missing":
@@ -991,6 +1061,7 @@ def _check_row(
             "-",
             "-",
             f"missing: {display_path(result.app.local_dir)}",
+            gitleaks_cell,
             workflow_cell,
             pr_cell,
         )
@@ -1005,6 +1076,7 @@ def _check_row(
             "-",
             "-",
             f"{message}: {display_path(result.app.local_dir)}",
+            gitleaks_cell,
             workflow_cell,
             pr_cell,
         )
@@ -1018,6 +1090,7 @@ def _check_row(
             "-",
             "-",
             f"error: {result.message or 'unknown error'}",
+            gitleaks_cell,
             workflow_cell,
             pr_cell,
         )
@@ -1052,6 +1125,7 @@ def _check_row(
         push,
         pull,
         detail,
+        gitleaks_cell,
         workflow_cell,
         pr_cell,
     )
@@ -1063,6 +1137,12 @@ def _workflow_style(workflow: WorkflowResult | None) -> str:
     if workflow.state == "ok":
         return "green"
     return "red"
+
+
+def _gitleaks_style(configured: bool | None) -> str:
+    if configured is None:
+        return "dim"
+    return "green" if configured else "red"
 
 
 def _pr_style(pull_request: PullRequestResult | None) -> str:
@@ -1077,9 +1157,10 @@ def _check_styles(
     result: CheckResult,
     listed: bool,
     has_completion: bool | None,
+    gitleaks_configured: bool | None = None,
     workflow: WorkflowResult | None = None,
     pull_request: PullRequestResult | None = None,
-) -> tuple[str, str, str, str, str, str, str, str, str, str]:
+) -> tuple[str, ...]:
     project = "green" if listed else "red"
     completion = (
         "dim"
@@ -1088,6 +1169,7 @@ def _check_styles(
         if has_completion
         else "red"
     )
+    gitleaks_style = _gitleaks_style(gitleaks_configured)
     workflow_style = _workflow_style(workflow)
     pr_style = _pr_style(pull_request)
     if result.state != "ok":
@@ -1100,6 +1182,7 @@ def _check_styles(
             "dim",
             "dim",
             "red",
+            gitleaks_style,
             workflow_style,
             pr_style,
         )
@@ -1120,6 +1203,7 @@ def _check_styles(
         push,
         pull,
         "dim",
+        gitleaks_style,
         workflow_style,
         pr_style,
     )

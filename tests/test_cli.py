@@ -2166,7 +2166,7 @@ def test_check_workflows_checks_all_before_exit(
     assert [line.split("\t")[0] for line in lines] == ["alpha", "zeta"]
     assert lines[0].split("\t")[-2:] == ["x", "-"]
     assert lines[1].split("\t")[-2:] == ["✓", "-"]
-    assert len(lines[0].split("\t")) == 9
+    assert len(lines[0].split("\t")) == 10
     assert "Workflow issues" in captured.err
     assert "alpha (owner/alpha)" in captured.err
     assert "CI failed in test / pytest: boom" in captured.err
@@ -2243,7 +2243,7 @@ def test_check_workflows_skips_preflight_when_no_github_apps(
 
     fields = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
     assert len(fields) == 2
-    assert all(len(row) == 10 for row in fields)
+    assert all(len(row) == 11 for row in fields)
     assert all(row[-2:] == ["-", "-"] for row in fields)
 
 
@@ -2478,6 +2478,49 @@ def test_check_workflows_marks_private_repo_when_piped(
     rows = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
     names = {row[0] for row in rows}
     assert names == {"dotfig-store*", "public-app"}
+
+
+def test_checkall_adds_gitleaks_column(
+    config_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _add_github_app(tmp_path, "configured")
+    _add_github_app(tmp_path, "missing")
+    _add_github_app(tmp_path, "docs", kind="misc")
+
+    monkeypatch.setattr(
+        cli,
+        "check_app",
+        lambda app, *, fetch=True: CheckResult(
+            app=app, upstream="origin/main", branch="main"
+        ),
+    )
+    monkeypatch.setattr(cli, "check_workflows", _skip_workflows)
+    monkeypatch.setattr(cli, "check_pull_requests", _skip_pull_requests)
+    monkeypatch.setattr(cli, "check_private", lambda app: False)
+    monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
+    monkeypatch.setattr(
+        cli,
+        "has_gitleaks_pre_commit",
+        lambda path: path.name == "configured",
+    )
+    monkeypatch.setattr(cli, "_stdout_is_tty", lambda: False)
+    capsys.readouterr()
+
+    assert main(["checkall", "--no-fetch"]) == 0
+
+    rows = {
+        row[0]: row
+        for row in (
+            line.split("\t") for line in capsys.readouterr().out.splitlines()
+        )
+    }
+    assert rows["configured"][-3] == "✓"
+    assert rows["missing"][-3] == "x"
+    assert rows["docs"][-3] == "-"
+    assert all(len(row) == 10 for row in rows.values())
 
 
 def test_checkall_adds_prs_column(
@@ -2852,7 +2895,7 @@ def test_check_pr_piped_output_and_skipped_values(
 
     rows = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
     assert [row[0] for row in rows] == ["docs", "one"]
-    assert all(len(row) == 9 for row in rows)
+    assert all(len(row) == 10 for row in rows)
     assert rows[0][-2:] == ["-", "-"]
     assert rows[1][-2:] == ["-", "0"]
 
@@ -2896,7 +2939,7 @@ def test_checkall_combines_workflows_and_prs(
 
     rows = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
     assert authenticated == [True]
-    assert all(len(row) == 9 for row in rows)
+    assert all(len(row) == 10 for row in rows)
     assert rows[0][-2:] == ["✓", "4"]
 
 
@@ -3007,6 +3050,7 @@ def test_check_does_not_query_github_workflows_or_prs(
     output = capsys.readouterr().out
     assert "Workflows" not in output
     assert "PRs" not in output
+    assert "Gitleaks" not in output
 
 
 def test_checkall_filters_apps_and_updates_dot_project(

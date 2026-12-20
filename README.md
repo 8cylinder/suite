@@ -66,7 +66,7 @@ suite checkall
 | Command | Description |
 | --- | --- |
 | `suite check [APP ...] [--no-fetch] [--update-dot-project]` | Check applications for uncommitted changes, commits to pull, installed completions, and prompt-project registration. |
-| `suite checkall [APP ...] [--no-fetch] [--update-dot-project] [--merge-pr]` | Run `check` and also check GitHub Actions workflow status and open pull request counts, optionally prompting to merge each open pull request. |
+| `suite checkall [APP ...] [--no-fetch] [--update-dot-project] [--merge-pr]` | Run `check` and also check gitleaks commit hooks, GitHub Actions workflow status, and open pull request counts, optionally prompting to merge each open pull request. |
 | `suite` | Check every application; same as `suite check`. |
 | `suite update` | Pull remote commits for clean applications, asking before each pull and offering `make install`. |
 | `suite add NAME PATH [-r/--remote URL] [--description TEXT] [--misc]` | Add an application whose checkout already exists at `PATH`. |
@@ -112,10 +112,10 @@ Running `suite` without a command is the same as `suite check`.
 suite checkall [APP ...] [--no-fetch] [--update-dot-project] [--merge-pr]
 ```
 
-`checkall` runs the same checks as `check`, with GitHub Actions workflow
-status and open pull request counts always enabled. It accepts the same
-application arguments and options as `check`, and adds **Workflows** and
-**PRs** columns to the table.
+`checkall` runs the same checks as `check`, with gitleaks commit-hook checks,
+GitHub Actions workflow status, and open pull request counts always enabled. It
+accepts the same application arguments and options as `check`, and adds
+**Gitleaks**, **Workflows**, and **PRs** columns to the table.
 
 - `--merge-pr`: after checking, prompt for each open pull request and merge it
   with `gh pr merge --merge` when confirmed, or skip it when declined.
@@ -127,8 +127,8 @@ header is omitted and the remaining columns are separated by a single tab, so
 each application is one line of tab-separated fields (for example
 `suite check | sort`, or `suite check | cut -f1,5-8`). When no row has a detail
 value, the Detail field is omitted and each line has seven fields instead of
-eight. For `suite checkall`, the Workflows field is always appended after
-Detail and the PRs field is always appended after Workflows.
+eight. For `suite checkall`, the Gitleaks field is always appended after
+Detail, the Workflows field after Gitleaks, and the PRs field after Workflows.
 
 For every application, `suite check` and `suite checkall`:
 
@@ -140,10 +140,12 @@ For every application, `suite check` and `suite checkall`:
    **commits to push**.
 5. Checks whether the app has a bash completion script installed.
 6. Checks whether the application is registered in `~/.prompt-projects`.
-7. In `checkall`, checks the latest GitHub Actions run for each workflow on
+7. In `checkall`, checks whether the application's effective `pre-commit` hook
+   is executable and invokes `gitleaks`.
+8. In `checkall`, checks the latest GitHub Actions run for each workflow on
    the checkout's current branch, falling back to the repository's default
    branch when the checkout is detached.
-8. In `checkall`, counts all open (unmerged) pull requests in the repository.
+9. In `checkall`, counts all open (unmerged) pull requests in the repository.
 
 The **Local dir** column shows the absolute path to the application's local
 checkout.
@@ -173,6 +175,17 @@ branch. It shows the local branch when there is no upstream, `detached HEAD`
 when the checkout is detached, and the reason an application is missing, is
 not a git repository, or could not be inspected. When every row is blank the
 column is omitted entirely.
+
+The **Gitleaks** column appears only in `suite checkall`. It shows `✓` when
+the repository's effective `pre-commit` hook is executable and invokes
+`gitleaks` (for example `gitleaks git --staged`), and `x` when the hook is
+missing, is not executable, or does not invoke `gitleaks`. The hook directory
+is resolved through `core.hooksPath` when configured, otherwise `.git/hooks`,
+so a committed `.githooks/pre-commit` that has not been activated shows `x`.
+Misc entries and applications that could not be inspected show a dim `-`. The
+check inspects hook configuration only, not whether `gitleaks` is installed on
+`PATH`, and a missing hook is informational: it does not affect `checkall`'s
+exit code. Run `make hooks` in an application to activate its hook.
 
 The **Workflows** column appears only in `suite checkall`. It shows `✓` when
 every latest workflow run passed, `x` when a workflow failed or could not be
