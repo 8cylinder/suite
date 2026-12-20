@@ -148,8 +148,10 @@ For every application, `suite check` and `suite checkall`:
 The **Local dir** column shows the absolute path to the application's local
 checkout.
 
-The **PRJ** column shows `✓` when the application is registered by name and
-`x` when it is missing. Pass `--update-dot-project` to append missing
+The **PRJ** column shows `✓` when an entry in `~/.prompt-projects` has the
+application's local path, regardless of the project name in that file, and
+`x` when it is missing. Paths are normalized for `~`, relative segments, and
+symlinks before comparison. Pass `--update-dot-project` to append missing
 applications to `~/.prompt-projects` before the table is printed.
 
 The **CMP** column shows `✓` when the application's completion script is
