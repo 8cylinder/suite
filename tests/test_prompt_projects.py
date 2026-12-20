@@ -44,6 +44,48 @@ def test_add_projects_appends_only_missing_apps(tmp_path: Path) -> None:
     assert add_projects(apps, projects_file) == []
 
 
+def test_add_projects_matches_path_instead_of_name(tmp_path: Path) -> None:
+    projects_file = tmp_path / ".prompt-projects"
+    one = tmp_path / "one"
+    other = tmp_path / "other"
+    one.mkdir()
+    projects_file.write_text(f"alias\t{one}\t#111111\n", encoding="utf-8")
+    apps = [
+        App(name="one", local_dir=one),
+        App(name="alias", local_dir=other),
+    ]
+
+    added = add_projects(apps, projects_file)
+
+    assert [app.name for app in added] == ["alias"]
+    lines = projects_file.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == f"alias\t{one}\t#111111"
+    assert lines[1].startswith(f"alias\t{other}\t#")
+
+
+def test_add_projects_matches_tilde_and_symlink_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    target = home / "dev" / "one"
+    target.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    projects_file = home / ".prompt-projects"
+    projects_file.write_text("one\t~/dev/one\t#111111\n", encoding="utf-8")
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        link = target
+
+    apps = [
+        App(name="tilde", local_dir=target),
+        App(name="symlink", local_dir=link),
+    ]
+
+    assert add_projects(apps, projects_file) == []
+
+
 def test_add_projects_creates_the_file(tmp_path: Path) -> None:
     projects_file = tmp_path / "nested" / ".prompt-projects"
 

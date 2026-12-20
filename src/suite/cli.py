@@ -30,7 +30,12 @@ from .errors import SuiteError
 from .git import check_app, clone_app, get_remote_url, pull_app
 from .make import has_install, run_install
 from .models import App, CheckResult, PullRequestResult, WorkflowResult
-from .prompt_projects import add_projects, load_projects
+from .prompt_projects import (
+    add_projects,
+    load_projects,
+    normalized_project_path,
+    project_paths,
+)
 from .workflows import (
     check_private,
     check_pull_requests,
@@ -427,11 +432,18 @@ def _cmd_check(
     ):
         ensure_gh_authenticated()
 
-    projects = set(load_projects())
-    missing = [app for app in apps if app.name not in projects]
+    projects = load_projects()
+    registered_paths = project_paths(projects)
+    missing = [
+        app
+        for app in apps
+        if normalized_project_path(app.local_dir) not in registered_paths
+    ]
     if update_dot_project and missing:
         added = add_projects(missing)
-        projects.update(app.name for app in added)
+        registered_paths.update(
+            normalized_project_path(app.local_dir) for app in added
+        )
         message = (
             f"Added {_plural(len(added), 'project')} to ~/.prompt-projects"
         )
@@ -471,7 +483,7 @@ def _cmd_check(
     entries = [
         (
             result,
-            result.app.name in projects,
+            normalized_project_path(result.app.local_dir) in registered_paths,
             None
             if result.app.kind == "misc"
             else has_bash_completion(result.app.name),

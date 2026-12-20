@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -46,6 +46,18 @@ def projects_path(path: Path | None = None) -> Path:
     return Path(PROJECTS_FILE).expanduser()
 
 
+def normalized_project_path(path: Path) -> Path:
+    """Return a canonical path for comparing project checkouts."""
+    return path.expanduser().resolve(strict=False)
+
+
+def project_paths(projects: Mapping[str, PromptProject]) -> set[Path]:
+    """Return the normalized local paths of loaded projects."""
+    return {
+        normalized_project_path(project.path) for project in projects.values()
+    }
+
+
 def load_projects(path: Path | None = None) -> dict[str, PromptProject]:
     """Read ~/.prompt-projects as a mapping keyed by project name."""
     file = projects_path(path)
@@ -75,10 +87,17 @@ def load_projects(path: Path | None = None) -> dict[str, PromptProject]:
 
 
 def add_projects(apps: Sequence[App], path: Path | None = None) -> list[App]:
-    """Append apps that are not registered yet, returning the added apps."""
+    """Append apps whose local paths are not registered yet."""
     file = projects_path(path)
     projects = load_projects(file)
-    missing = [app for app in apps if app.name not in projects]
+    known_paths = project_paths(projects)
+    missing: list[App] = []
+    for app in apps:
+        app_path = normalized_project_path(app.local_dir)
+        if app_path in known_paths:
+            continue
+        known_paths.add(app_path)
+        missing.append(app)
     if not missing:
         return []
 

@@ -863,11 +863,16 @@ def test_check_shows_prompt_project_status(
     home = tmp_path / "home"
     home.mkdir()
     projects_file = home / ".prompt-projects"
-    projects_file.write_text("one\t/tmp/one\t#111111\n", encoding="utf-8")
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+    projects_file.write_text(
+        f"renamed\t{tmp_path / 'one'}\t#111111\n"
+        f"two\t{tmp_path / 'elsewhere'}\t#222222\n",
+        encoding="utf-8",
+    )
     monkeypatch.setenv("HOME", str(home))
 
     for name in ("one", "two"):
-        (tmp_path / name).mkdir()
         assert (
             main(
                 [
@@ -893,8 +898,9 @@ def test_check_shows_prompt_project_status(
     assert "PRJ" in output
     assert _table_fields(output, "one")[2] == "✓"
     assert _table_fields(output, "two")[2] == "x"
-    assert (
-        projects_file.read_text(encoding="utf-8") == "one\t/tmp/one\t#111111\n"
+    assert projects_file.read_text(encoding="utf-8") == (
+        f"renamed\t{tmp_path / 'one'}\t#111111\n"
+        f"two\t{tmp_path / 'elsewhere'}\t#222222\n"
     )
 
 
@@ -1135,11 +1141,12 @@ def test_check_colors_the_status_columns(
 ) -> None:
     home = tmp_path / "home"
     home.mkdir()
-    (home / ".prompt-projects").write_text(
-        "one\t/tmp/one\t#111111\n", encoding="utf-8"
+    projects_file = home / ".prompt-projects"
+    (tmp_path / "one").mkdir()
+    projects_file.write_text(
+        f"one\t{tmp_path / 'one'}\t#111111\n", encoding="utf-8"
     )
     monkeypatch.setenv("HOME", str(home))
-    (tmp_path / "one").mkdir()
     assert (
         main(
             [
@@ -1345,11 +1352,14 @@ def test_check_update_dot_project_adds_missing_projects(
     home = tmp_path / "home"
     home.mkdir()
     projects_file = home / ".prompt-projects"
-    projects_file.write_text("one\t/tmp/one\t#111111\n", encoding="utf-8")
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+    projects_file.write_text(
+        f"renamed\t{tmp_path / 'one'}\t#111111\n", encoding="utf-8"
+    )
     monkeypatch.setenv("HOME", str(home))
 
     for name in ("one", "two"):
-        (tmp_path / name).mkdir()
         assert (
             main(
                 [
@@ -1376,7 +1386,7 @@ def test_check_update_dot_project_adds_missing_projects(
     assert _table_fields(captured.out, "one")[2] == "✓"
     assert _table_fields(captured.out, "two")[2] == "✓"
     lines = projects_file.read_text(encoding="utf-8").splitlines()
-    assert lines[0] == "one\t/tmp/one\t#111111"
+    assert lines[0] == f"renamed\t{tmp_path / 'one'}\t#111111"
     assert lines[1].startswith(f"two\t{tmp_path / 'two'}\t#")
 
 
