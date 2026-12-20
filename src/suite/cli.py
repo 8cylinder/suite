@@ -294,11 +294,14 @@ def _completions_callback(
 ) -> None:
     if not value or ctx.resilient_parsing:
         return
-    install_bash_completion(
-        ctx.command,
-        ctx.info_name or "suite",
-        package_version("suite-cli"),
-    )
+    try:
+        install_bash_completion(
+            ctx.command,
+            ctx.info_name or "suite",
+            package_version("suite-cli"),
+        )
+    except OSError as exc:
+        raise SuiteError(str(exc)) from exc
     ctx.exit()
 
 

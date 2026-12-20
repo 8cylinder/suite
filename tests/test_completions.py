@@ -18,7 +18,6 @@ from suite.completions import (
     has_bash_completion,
     install_bash_completion,
 )
-from suite.errors import SuiteError
 
 
 @click.group()
@@ -72,7 +71,9 @@ source {shlex.quote(str(path))}
 COMP_WORDS=({quoted})
 COMP_CWORD={len(words) - 1}
 COMPREPLY=()
-_demo_complete
+cur=${{COMP_WORDS[COMP_CWORD]}}
+prev=${{COMP_WORDS[COMP_CWORD-1]}}
+_demo_complete demo "$cur" "$prev"
 printf '%s\\n' "${{COMPREPLY[@]}}"
 """
     result = subprocess.run(
@@ -95,9 +96,7 @@ def test_completion_path_uses_bash_completion_user_dir(
     )
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
 
-    assert completion_path("suite") == (
-        first / "bash-completion" / "completions" / "suite.bash"
-    )
+    assert completion_path("suite") == first / "completions" / "suite.bash"
 
 
 def test_completion_path_skips_empty_user_dir_entries(
@@ -109,7 +108,7 @@ def test_completion_path_skips_empty_user_dir_entries(
     )
 
     assert completion_path("suite") == (
-        tmp_path / "chosen" / "bash-completion" / "completions" / "suite.bash"
+        tmp_path / "chosen" / "completions" / "suite.bash"
     )
 
 
@@ -174,8 +173,23 @@ def test_install_reports_write_errors(
     data_home.mkdir()
     (data_home / "bash-completion").write_text("file", encoding="utf-8")
 
-    with pytest.raises(SuiteError, match="could not write"):
+    with pytest.raises(OSError, match="could not write"):
         install_bash_completion(demo, "demo", "1.2.3")
+
+
+def test_install_removes_legacy_unsuffixed_completion(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.delenv("BASH_COMPLETION_USER_DIR", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    stale = tmp_path / "bash-completion" / "completions" / "demo"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("stale\n", encoding="utf-8")
+
+    install_bash_completion(demo, "demo", "1.2.3")
+
+    assert not stale.exists()
 
 
 def test_generated_script_passes_bash_syntax_check(
