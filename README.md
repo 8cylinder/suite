@@ -162,6 +162,12 @@ set), and `x` when it is missing. Install completions with
 apply to them. A missing script is informational: it does not affect `check`'s
 exit code.
 
+The **To commit**, **To push**, and **To pull** columns show a green `✓` in
+the terminal when the application is clean, has nothing to push, or has nothing
+to pull, respectively. Otherwise they show the change or commit count, `-` when
+there is no upstream branch, or `no upstream` in the **To pull** column. Piped
+output keeps the text `clean` and `up to date` instead of a checkmark.
+
 The **Detail** column stays blank for applications that track an upstream
 branch. It shows the local branch when there is no upstream, `detached HEAD`
 when the checkout is detached, and the reason an application is missing, is
@@ -229,7 +235,8 @@ group rule is 25% grey. Within each group, entries are sorted by name. Piped
 output uses the same ordering.
 
 The table is colorized with [Rich](https://github.com/Textualize/rich): green
-for clean or up-to-date values, yellow for changes or commits to pull/push,
+checkmarks for clean or up-to-date values, yellow for changes or commits to
+pull/push,
 red for unregistered projects, missing completions, application problems, and
 failed or errored workflows, and dim for neutral details and workflows that are
 skipped or still running. Application names are bold bright white, and turn
@@ -240,10 +247,10 @@ header.
 ```text
 App     Local dir              PRJ  CMP  To commit    To push      To pull      Detail
 ──────────────────────────────────────────────────────────────────────────────────────
-bin     /home/user/bin         x    -    clean        up to date   up to date
+bin     /home/user/bin         x    -    ✓            ✓            ✓
 ──────────────────────────────────────────────────────────────────────────────────────
 cm      /home/user/dev/cm      x    ✓    2 changes    1 commit     3 commits
-tether  /home/user/dev/tether  ✓    x    clean        up to date   up to date
+tether  /home/user/dev/tether  ✓    x    ✓            ✓            ✓
 prism   /home/user/dev/prism   ✓    x    -            -            -            missing: /home/user/dev/prism
 ```
 

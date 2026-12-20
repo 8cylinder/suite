@@ -914,6 +914,8 @@ def _check_table(
         for cell_index, (cell, style) in enumerate(
             zip(row, styles, strict=True)
         ):
+            column = columns[cell_index]
+            cell = _check_display_cell(result, column, cell)
             if cell_index == 0 and workflow is not None and workflow.private:
                 text = Text(result.app.name, style=style)
                 icon = Text("*", style="red")
@@ -947,6 +949,19 @@ def _pr_cell(pull_request: PullRequestResult | None) -> str:
     if pull_request is None or pull_request.state != "ok":
         return "-"
     return str(pull_request.count)
+
+
+def _check_display_cell(result: CheckResult, column: int, cell: str) -> str:
+    """Show a green checkmark in the terminal for clean status cells."""
+    if result.state != "ok":
+        return cell
+    if column == 4 and result.changes == 0:
+        return "✓"
+    if column == 5 and result.upstream is not None and result.ahead == 0:
+        return "✓"
+    if column == 6 and result.upstream is not None and result.behind == 0:
+        return "✓"
+    return cell
 
 
 def _check_row(

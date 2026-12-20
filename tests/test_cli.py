@@ -1220,7 +1220,7 @@ def test_check_reports_commits_to_push(
 
     output = capsys.readouterr().out
     assert "To push" in output
-    assert "2 commits" in output
+    assert _table_fields(output, "one")[4:7] == ["✓", "2 commits", "✓"]
     assert "with commits to push" not in output
     assert "Detail" not in output
     assert "origin/main" not in output
@@ -1268,9 +1268,9 @@ def test_check_shows_detail_column_when_any_row_needs_it(
         str(tmp_path / "tracked"),
         "x",
         "x",
-        "clean",
-        "up to date",
-        "up to date",
+        "✓",
+        "✓",
+        "✓",
     ]
     assert _table_fields(output, "gone")[7].startswith("missing: ")
 
@@ -1305,7 +1305,9 @@ def test_check_shows_branch_when_there_is_no_upstream(
     assert main(["check", "--no-fetch"]) == 0
 
     output = capsys.readouterr().out
-    assert _table_fields(output, "one")[7] == "main"
+    fields = _table_fields(output, "one")
+    assert fields[4:7] == ["✓", "-", "no upstream"]
+    assert fields[7] == "main"
 
 
 def test_check_piped_output_omits_blank_detail_column(
