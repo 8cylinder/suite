@@ -53,6 +53,20 @@ from .workflows import (
 
 VIEW_PRIVATE = "\U0001f512\ufe0e"
 VIEW_PUBLIC = "\U0001f310\ufe0e"
+# Rich may measure the variation-selector icons as one cell wide. Lay them out
+# with two single-width placeholders instead, then substitute the icons when
+# rendering so the columns always treat them as double-width characters.
+VIEW_PRIVATE_PLACEHOLDER = "\ue010\ue010"
+VIEW_PUBLIC_PLACEHOLDER = "\ue011\ue011"
+VIEW_PLACEHOLDERS = {
+    VIEW_PRIVATE: VIEW_PRIVATE_PLACEHOLDER,
+    VIEW_PUBLIC: VIEW_PUBLIC_PLACEHOLDER,
+}
+# The trailing space compensates for terminals such as Kitty that honor VS15
+# and render the icons one cell wide instead of the two cells reserved above.
+VIEW_REPLACEMENTS = {
+    placeholder: f"{icon} " for icon, placeholder in VIEW_PLACEHOLDERS.items()
+}
 
 CHECK_HEADERS = (
     "App",
@@ -919,15 +933,20 @@ class _CheckTable:
         )
         for line in lines:
             for segment in line:
-                if SECTION_MARKER in segment.text:
-                    style = console.get_style(self.section_style)
-                    if segment.style is not None:
-                        style = segment.style + style
-                    yield Segment(
-                        segment.text.replace(SECTION_MARKER, "─"), style
-                    )
-                else:
+                text = segment.text
+                style = segment.style
+                if SECTION_MARKER in text:
+                    section_style = console.get_style(self.section_style)
+                    if style is not None:
+                        section_style = style + section_style
+                    style = section_style
+                    text = text.replace(SECTION_MARKER, "─")
+                for placeholder, icon in VIEW_REPLACEMENTS.items():
+                    text = text.replace(placeholder, icon)
+                if text == segment.text and style == segment.style:
                     yield segment
+                else:
+                    yield Segment(text, style)
             yield Segment.line()
 
 
@@ -984,6 +1003,7 @@ def _check_table(
         ):
             column = columns[cell_index]
             cell = _check_display_cell(result, column, cell)
+            cell = VIEW_PLACEHOLDERS.get(cell, cell)
             cells.append(Text(cell, style=style))
         table.add_row(*cells)
         if (
@@ -1011,12 +1031,6 @@ def _view_cell(workflow: WorkflowResult | None) -> str:
     if workflow is not None and workflow.private:
         return VIEW_PRIVATE
     return VIEW_PUBLIC
-
-
-def _view_style(workflow: WorkflowResult | None) -> str:
-    if workflow is not None and workflow.private:
-        return "red"
-    return "green"
 
 
 def _gitleaks_cell(configured: bool | None) -> str:
@@ -1190,7 +1204,7 @@ def _check_styles(
         if has_completion
         else "red"
     )
-    view_style = _view_style(workflow)
+    view_style = ""
     gitleaks_style = _gitleaks_style(gitleaks_configured)
     workflow_style = _workflow_style(workflow)
     pr_style = _pr_style(pull_request)

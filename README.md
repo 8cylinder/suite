@@ -215,9 +215,9 @@ declining skips it. Merge failures are reported and the remaining pull
 requests are still offered. Pressing Ctrl-C exits the merge loop without a
 traceback.
 
-The **View** column shows a red `🔒︎` for an application whose configured
-remote is a private GitHub repository and a green `🌐︎` for a public one (for
-example `dotfig-store`). Visibility is checked with `gh repo view` for every
+The **View** column shows `🔒︎` for an application whose configured remote is
+a private GitHub repository and `🌐︎` for a public one (for example
+`dotfig-store`). Visibility is checked with `gh repo view` for every
 application, including misc entries, on every `suite` run independently of
 `checkall`. The lookup is best-effort. Piped output includes the same icons
 without color.
@@ -254,9 +254,9 @@ pull/push,
 red for unregistered projects, missing completions, application problems, and
 failed or errored workflows, and dim for neutral details and workflows that are
 skipped or still running. Application names are bold bright white, and turn
-red when the app has a problem. Private repository locks are red and public
-repository globes are green. The rule below the headers is 50% grey. Colors are
-disabled automatically when output is not a terminal, along with the header.
+red when the app has a problem. The rule below the headers is 50% grey. Colors
+are disabled automatically when output is not a terminal, along with the
+header.
 
 ```text
 App     Local dir          PRJ  CMP  To commit    To push      To pull      Detail              View

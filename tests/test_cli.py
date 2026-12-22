@@ -2487,11 +2487,8 @@ def test_check_workflows_marks_private_repo_with_lock_icon(
     assert "View" in plain
     assert "dotfig-store*" not in plain
     assert "public-app*" not in plain
-    assert cli.VIEW_PRIVATE in plain
-    assert cli.VIEW_PUBLIC in plain
-    lock_pos = output.index(cli.VIEW_PRIVATE)
-    prefix = output[max(0, lock_pos - 20) : lock_pos]
-    assert re.search(r"\x1b\[[0-9;]*31m", prefix)
+    assert f"{cli.VIEW_PRIVATE} " in plain
+    assert f"{cli.VIEW_PUBLIC} " in plain
 
 
 def test_check_workflows_marks_private_repo_when_piped(
