@@ -132,8 +132,8 @@ def test_plain_invocation_checks_when_piped(
     alpha = f"alpha\t{tmp_path / 'alpha'}\tx\tx\tclean"
     zeta = f"zeta\t{tmp_path / 'zeta'}\tx\tx\tclean"
     assert lines == [
-        f"{alpha}\t-\tno upstream\tdetached HEAD",
-        f"{zeta}\t-\tno upstream\tdetached HEAD",
+        f"{alpha}\t-\tno upstream\tdetached HEAD\t{cli.VIEW_PUBLIC}",
+        f"{zeta}\t-\tno upstream\tdetached HEAD\t{cli.VIEW_PUBLIC}",
     ]
     assert "App" not in output
     assert "Config:" not in output
@@ -822,7 +822,8 @@ def test_check_prints_rows_only_when_piped(
 
     captured = capsys.readouterr()
     assert captured.out.splitlines() == [
-        f"one\t{tmp_path / 'one'}\tx\tx\tclean\t-\tno upstream\tdetached HEAD",
+        f"one\t{tmp_path / 'one'}\tx\tx\tclean\t-\tno upstream"
+        f"\tdetached HEAD\t{cli.VIEW_PUBLIC}",
     ]
     assert captured.err == ""
 
@@ -856,9 +857,10 @@ def test_check_piped_row_keeps_detail_in_last_field(
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 1
     fields = lines[0].split("\t")
-    assert len(fields) == 8
+    assert len(fields) == 9
     assert fields[0] == "missing-app"
     assert fields[7] == f"missing: {local_dir}"
+    assert fields[8] == cli.VIEW_PUBLIC
 
 
 def test_check_unknown_app_is_an_error(
@@ -1319,6 +1321,7 @@ def test_check_shows_detail_column_when_any_row_needs_it(
         "✓",
         "✓",
         "✓",
+        cli.VIEW_PUBLIC,
     ]
     assert _table_fields(output, "gone")[7].startswith("missing: ")
 
@@ -1388,7 +1391,8 @@ def test_check_piped_output_omits_blank_detail_column(
     assert main(["check", "--no-fetch"]) == 0
 
     assert capsys.readouterr().out.splitlines() == [
-        f"one\t{tmp_path / 'one'}\tx\tx\tclean\tup to date\tup to date",
+        f"one\t{tmp_path / 'one'}\tx\tx\tclean\tup to date"
+        f"\tup to date\t{cli.VIEW_PUBLIC}",
     ]
 
 
@@ -2214,7 +2218,7 @@ def test_check_workflows_checks_all_before_exit(
     assert [line.split("\t")[0] for line in lines] == ["alpha", "zeta"]
     assert lines[0].split("\t")[-2:] == ["x", "-"]
     assert lines[1].split("\t")[-2:] == ["✓", "-"]
-    assert len(lines[0].split("\t")) == 10
+    assert len(lines[0].split("\t")) == 11
     assert "Workflow issues" in captured.err
     assert "alpha (owner/alpha)" in captured.err
     assert "CI failed in test / pytest: boom" in captured.err
@@ -2291,7 +2295,7 @@ def test_check_workflows_skips_preflight_when_no_github_apps(
 
     fields = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
     assert len(fields) == 2
-    assert all(len(row) == 11 for row in fields)
+    assert all(len(row) == 12 for row in fields)
     assert all(row[-2:] == ["-", "-"] for row in fields)
 
 
@@ -2441,7 +2445,7 @@ def _strip_ansi(text: str) -> str:
     return re.sub(r"\x1b\[[0-9;]*m", "", text)
 
 
-def test_check_workflows_marks_private_repo_with_red_asterisk(
+def test_check_workflows_marks_private_repo_with_lock_icon(
     config_file: Path,
     tty_output: None,
     tmp_path: Path,
@@ -2480,10 +2484,13 @@ def test_check_workflows_marks_private_repo_with_red_asterisk(
 
     output = capsys.readouterr().out
     plain = _strip_ansi(output)
-    assert "dotfig-store*" in plain
+    assert "View" in plain
+    assert "dotfig-store*" not in plain
     assert "public-app*" not in plain
-    asterisk_pos = output.index("*")
-    prefix = output[max(0, asterisk_pos - 20) : asterisk_pos]
+    assert cli.VIEW_PRIVATE in plain
+    assert cli.VIEW_PUBLIC in plain
+    lock_pos = output.index(cli.VIEW_PRIVATE)
+    prefix = output[max(0, lock_pos - 20) : lock_pos]
     assert re.search(r"\x1b\[[0-9;]*31m", prefix)
 
 
@@ -2523,9 +2530,15 @@ def test_check_workflows_marks_private_repo_when_piped(
 
     assert main(["checkall", "--no-fetch"]) == 0
 
-    rows = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
-    names = {row[0] for row in rows}
-    assert names == {"dotfig-store*", "public-app"}
+    rows = {
+        row[0]: row
+        for row in (
+            line.split("\t") for line in capsys.readouterr().out.splitlines()
+        )
+    }
+    assert set(rows) == {"dotfig-store", "public-app"}
+    assert rows["dotfig-store"][-4] == cli.VIEW_PRIVATE
+    assert rows["public-app"][-4] == cli.VIEW_PUBLIC
 
 
 def test_checkall_adds_gitleaks_column(
@@ -2568,7 +2581,7 @@ def test_checkall_adds_gitleaks_column(
     assert rows["configured"][-3] == "✓"
     assert rows["missing"][-3] == "x"
     assert rows["docs"][-3] == "-"
-    assert all(len(row) == 10 for row in rows.values())
+    assert all(len(row) == 11 for row in rows.values())
 
 
 def test_checkall_adds_prs_column(
@@ -2943,7 +2956,7 @@ def test_check_pr_piped_output_and_skipped_values(
 
     rows = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
     assert [row[0] for row in rows] == ["docs", "one"]
-    assert all(len(row) == 10 for row in rows)
+    assert all(len(row) == 11 for row in rows)
     assert rows[0][-2:] == ["-", "-"]
     assert rows[1][-2:] == ["-", "0"]
 
@@ -2987,7 +3000,7 @@ def test_checkall_combines_workflows_and_prs(
 
     rows = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
     assert authenticated == [True]
-    assert all(len(row) == 10 for row in rows)
+    assert all(len(row) == 11 for row in rows)
     assert rows[0][-2:] == ["✓", "4"]
 
 
@@ -3180,4 +3193,7 @@ def test_plain_check_marks_private_github_repo(
     assert main([]) == 0
 
     output = capsys.readouterr().out
-    assert "dotfig-store*" in output
+    assert "View" in output
+    assert "dotfig-store*" not in output
+    assert cli.VIEW_PRIVATE in output
+    assert _table_fields(output, "dotfig-store")[-1] == cli.VIEW_PRIVATE

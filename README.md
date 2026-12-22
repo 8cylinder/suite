@@ -125,10 +125,11 @@ once every check has finished, in alphabetical order by name. On a terminal a
 spinner is shown while the checks run. When stdout is not a terminal, the
 header is omitted and the remaining columns are separated by a single tab, so
 each application is one line of tab-separated fields (for example
-`suite check | sort`, or `suite check | cut -f1,5-8`). When no row has a detail
-value, the Detail field is omitted and each line has seven fields instead of
-eight. For `suite checkall`, the Gitleaks field is always appended after
-Detail, the Workflows field after Gitleaks, and the PRs field after Workflows.
+`suite check | sort`, or `suite check | cut -f1,5-9`). When no row has a detail
+value, the Detail field is omitted and each line has eight fields instead of
+nine. For `suite checkall`, the View field follows Detail, the Gitleaks field
+follows View, the Workflows field follows Gitleaks, and the PRs field follows
+Workflows.
 
 For every application, `suite check` and `suite checkall`:
 
@@ -214,13 +215,12 @@ declining skips it. Merge failures are reported and the remaining pull
 requests are still offered. Pressing Ctrl-C exits the merge loop without a
 traceback.
 
-The **App** column adds a red `*` after the name of an application whose
-configured remote is a private GitHub repository (for example
-`dotfig-store*`). Visibility is checked with `gh repo view` for every
+The **View** column shows a red `🔒︎` for an application whose configured
+remote is a private GitHub repository and a green `🌐︎` for a public one (for
+example `dotfig-store`). Visibility is checked with `gh repo view` for every
 application, including misc entries, on every `suite` run independently of
-`checkall`. The lookup is best-effort: the marker is omitted if `gh` is
-missing, unauthenticated, or the request fails. Piped output includes `*` in
-the name field without color.
+`checkall`. The lookup is best-effort. Piped output includes the same icons
+without color.
 
 After the table, `suite checkall` prints a **Workflow issues** section
 for each application with failed workflows or check errors. Each entry names
@@ -254,18 +254,18 @@ pull/push,
 red for unregistered projects, missing completions, application problems, and
 failed or errored workflows, and dim for neutral details and workflows that are
 skipped or still running. Application names are bold bright white, and turn
-red when the app has a problem. The rule below the headers is 50% grey. Colors
-are disabled automatically when output is not a terminal, along with the
-header.
+red when the app has a problem. Private repository locks are red and public
+repository globes are green. The rule below the headers is 50% grey. Colors are
+disabled automatically when output is not a terminal, along with the header.
 
 ```text
-App     Local dir          PRJ  CMP  To commit    To push      To pull      Detail
-──────────────────────────────────────────────────────────────────────────────────
-bin     ~/bin              x    -    ✓            ✓            ✓
-──────────────────────────────────────────────────────────────────────────────────
-cm      ~/dev/cm           x    ✓    2 changes    1 commit     3 commits
-tether  ~/dev/tether       ✓    x    ✓            ✓            ✓
-prism   ~/dev/prism        ✓    x    -            -            -            missing: ~/dev/prism
+App     Local dir          PRJ  CMP  To commit    To push      To pull      Detail              View
+────────────────────────────────────────────────────────────────────────────────────────────────────────
+bin     ~/bin              x    -    ✓            ✓            ✓                                 🌐︎
+────────────────────────────────────────────────────────────────────────────────────────────────────────
+cm      ~/dev/cm           x    ✓    2 changes    1 commit     3 commits                     🌐︎
+tether  ~/dev/tether       ✓    x    ✓            ✓            ✓                                 🌐︎
+prism   ~/dev/prism        ✓    x    -            -            -            missing: ~/dev/prism  🔒︎
 ```
 
 ### `update`

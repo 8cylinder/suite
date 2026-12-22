@@ -51,6 +51,9 @@ from .workflows import (
     merge_pull_request,
 )
 
+VIEW_PRIVATE = "\U0001f512\ufe0e"
+VIEW_PUBLIC = "\U0001f310\ufe0e"
+
 CHECK_HEADERS = (
     "App",
     "Local dir",
@@ -60,6 +63,7 @@ CHECK_HEADERS = (
     "To push",
     "To pull",
     "Detail",
+    "View",
     "Gitleaks",
     "Workflows",
     "PRs",
@@ -889,12 +893,13 @@ def _column_indices(
     columns = list(range(7))
     if any(row[7] for row in rows):
         columns.append(7)
+    columns.append(8)
     if include_gitleaks:
-        columns.append(8)
-    if include_workflows:
         columns.append(9)
-    if include_prs:
+    if include_workflows:
         columns.append(10)
+    if include_prs:
+        columns.append(11)
     return columns
 
 
@@ -979,13 +984,7 @@ def _check_table(
         ):
             column = columns[cell_index]
             cell = _check_display_cell(result, column, cell)
-            if cell_index == 0 and workflow is not None and workflow.private:
-                text = Text(result.app.name, style=style)
-                icon = Text("*", style="red")
-                full = text.append(icon)
-                cells.append(full)
-            else:
-                cells.append(Text(cell, style=style))
+            cells.append(Text(cell, style=style))
         table.add_row(*cells)
         if (
             result.app.kind == "misc"
@@ -1006,6 +1005,18 @@ def _workflow_cell(workflow: WorkflowResult | None) -> str:
     if workflow.state == "ok":
         return "✓"
     return "x"
+
+
+def _view_cell(workflow: WorkflowResult | None) -> str:
+    if workflow is not None and workflow.private:
+        return VIEW_PRIVATE
+    return VIEW_PUBLIC
+
+
+def _view_style(workflow: WorkflowResult | None) -> str:
+    if workflow is not None and workflow.private:
+        return "red"
+    return "green"
 
 
 def _gitleaks_cell(configured: bool | None) -> str:
@@ -1044,8 +1055,6 @@ def _check_row(
     abbreviate_home: bool = False,
 ) -> tuple[str, ...]:
     name = result.app.name
-    if workflow is not None and workflow.private:
-        name = f"{name}*"
     local_dir = (
         stored_path(result.app.local_dir)
         if abbreviate_home
@@ -1055,6 +1064,7 @@ def _check_row(
     completion = (
         "-" if has_completion is None else ("✓" if has_completion else "x")
     )
+    view_cell = _view_cell(workflow)
     gitleaks_cell = _gitleaks_cell(gitleaks_configured)
     workflow_cell = _workflow_cell(workflow)
     pr_cell = _pr_cell(pull_request)
@@ -1068,6 +1078,7 @@ def _check_row(
             "-",
             "-",
             f"missing: {local_dir}",
+            view_cell,
             gitleaks_cell,
             workflow_cell,
             pr_cell,
@@ -1083,6 +1094,7 @@ def _check_row(
             "-",
             "-",
             f"{message}: {local_dir}",
+            view_cell,
             gitleaks_cell,
             workflow_cell,
             pr_cell,
@@ -1097,6 +1109,7 @@ def _check_row(
             "-",
             "-",
             f"error: {result.message or 'unknown error'}",
+            view_cell,
             gitleaks_cell,
             workflow_cell,
             pr_cell,
@@ -1132,6 +1145,7 @@ def _check_row(
         push,
         pull,
         detail,
+        view_cell,
         gitleaks_cell,
         workflow_cell,
         pr_cell,
@@ -1176,6 +1190,7 @@ def _check_styles(
         if has_completion
         else "red"
     )
+    view_style = _view_style(workflow)
     gitleaks_style = _gitleaks_style(gitleaks_configured)
     workflow_style = _workflow_style(workflow)
     pr_style = _pr_style(pull_request)
@@ -1189,6 +1204,7 @@ def _check_styles(
             "dim",
             "dim",
             "red",
+            view_style,
             gitleaks_style,
             workflow_style,
             pr_style,
@@ -1210,6 +1226,7 @@ def _check_styles(
         push,
         pull,
         "dim",
+        view_style,
         gitleaks_style,
         workflow_style,
         pr_style,
