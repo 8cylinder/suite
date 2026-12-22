@@ -266,6 +266,54 @@ remote = "git@example.com:other.git"
     assert "~/" not in output
 
 
+def test_check_table_abbreviates_home_paths_with_tilde(
+    config_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    tty_output: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    outside = tmp_path / "opt" / "other"
+    config_file.write_text(
+        f"""\
+[[app]]
+name = "cm"
+local_dir = "~/dev/cm"
+remote = "git@example.com:cm.git"
+
+[[app]]
+name = "other"
+local_dir = "{outside}"
+remote = "git@example.com:other.git"
+
+[[app]]
+name = "missing-app"
+local_dir = "~/dev/missing"
+remote = "git@example.com:missing.git"
+""",
+        encoding="utf-8",
+    )
+
+    def fake_check_app(app: App, *, fetch: bool = True) -> CheckResult:
+        state = "missing" if app.name == "missing-app" else "ok"
+        return CheckResult(app=app, state=state)
+
+    monkeypatch.setattr(cli, "check_app", fake_check_app)
+
+    assert main(["check", "--no-fetch"]) == 1
+
+    output = capsys.readouterr().out
+    assert _table_fields(output, "cm")[1] == "~/dev/cm"
+    assert _table_fields(output, "other")[1] == str(outside)
+    fields = _table_fields(output, "missing-app")
+    assert fields[1] == "~/dev/missing"
+    assert fields[7] == "missing: ~/dev/missing"
+    assert str(home / "dev" / "cm") not in output
+
+
 def test_add_misc_writes_kind(
     config_file: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

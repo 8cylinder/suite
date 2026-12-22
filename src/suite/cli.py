@@ -513,6 +513,7 @@ def _cmd_check(
             gitleaks_configured,
             workflow,
             pull_request,
+            abbreviate_home=tty,
         )
         for (
             result,
@@ -1039,11 +1040,17 @@ def _check_row(
     gitleaks_configured: bool | None = None,
     workflow: WorkflowResult | None = None,
     pull_request: PullRequestResult | None = None,
+    *,
+    abbreviate_home: bool = False,
 ) -> tuple[str, ...]:
     name = result.app.name
     if workflow is not None and workflow.private:
         name = f"{name}*"
-    local_dir = display_path(result.app.local_dir)
+    local_dir = (
+        stored_path(result.app.local_dir)
+        if abbreviate_home
+        else display_path(result.app.local_dir)
+    )
     project = "✓" if listed else "x"
     completion = (
         "-" if has_completion is None else ("✓" if has_completion else "x")
@@ -1060,7 +1067,7 @@ def _check_row(
             "-",
             "-",
             "-",
-            f"missing: {display_path(result.app.local_dir)}",
+            f"missing: {local_dir}",
             gitleaks_cell,
             workflow_cell,
             pr_cell,
@@ -1075,7 +1082,7 @@ def _check_row(
             "-",
             "-",
             "-",
-            f"{message}: {display_path(result.app.local_dir)}",
+            f"{message}: {local_dir}",
             gitleaks_cell,
             workflow_cell,
             pr_cell,

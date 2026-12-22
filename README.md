@@ -148,7 +148,8 @@ For every application, `suite check` and `suite checkall`:
 9. In `checkall`, counts all open (unmerged) pull requests in the repository.
 
 The **Local dir** column shows the absolute path to the application's local
-checkout.
+checkout, abbreviating the user's home directory as `~`. Piped output always
+uses the full absolute path without `~`.
 
 The **PRJ** column shows `✓` when an entry in `~/.prompt-projects` has the
 application's local path, regardless of the project name in that file, and
@@ -258,13 +259,13 @@ are disabled automatically when output is not a terminal, along with the
 header.
 
 ```text
-App     Local dir              PRJ  CMP  To commit    To push      To pull      Detail
-──────────────────────────────────────────────────────────────────────────────────────
-bin     /home/user/bin         x    -    ✓            ✓            ✓
-──────────────────────────────────────────────────────────────────────────────────────
-cm      /home/user/dev/cm      x    ✓    2 changes    1 commit     3 commits
-tether  /home/user/dev/tether  ✓    x    ✓            ✓            ✓
-prism   /home/user/dev/prism   ✓    x    -            -            -            missing: /home/user/dev/prism
+App     Local dir          PRJ  CMP  To commit    To push      To pull      Detail
+──────────────────────────────────────────────────────────────────────────────────
+bin     ~/bin              x    -    ✓            ✓            ✓
+──────────────────────────────────────────────────────────────────────────────────
+cm      ~/dev/cm           x    ✓    2 changes    1 commit     3 commits
+tether  ~/dev/tether       ✓    x    ✓            ✓            ✓
+prism   ~/dev/prism        ✓    x    -            -            -            missing: ~/dev/prism
 ```
 
 ### `update`
@@ -396,9 +397,10 @@ kind = "misc"
 
 Paths may be absolute or start with `~` or an environment variable such as
 `$HOME` or `${HOME}`. Relative paths are resolved against the config file's
-directory. `suite check` always prints absolute paths, while `suite add`
-stores paths under the home directory with `~` and all other paths as absolute
-paths.
+directory. `suite add` stores paths under the home directory with `~` and all
+other paths as absolute paths. In a terminal, `suite check` displays paths
+under the home directory with `~`; piped output always prints the full
+absolute path.
 
 Precedence is command-line option, then the config value, then the code
 default. Invalid TOML names the file and exits nonzero; unknown keys produce a
