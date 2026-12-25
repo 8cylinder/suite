@@ -624,9 +624,7 @@ def _cmd_update(
                     apps, fetch=True, pull_requests=pull_requests
                 )
         else:
-            checked = _check_all(
-                apps, fetch=True, pull_requests=pull_requests
-            )
+            checked = _check_all(apps, fetch=True, pull_requests=pull_requests)
         results = [result for result, _, _, _ in checked]
         results.sort(key=lambda result: _app_sort_key(result.app))
         pr_results = {

@@ -2957,6 +2957,7 @@ def test_checkall_rejects_merge_pr(
 
     assert "No such option" in capsys.readouterr().err
 
+
 def test_check_pr_piped_output_and_skipped_values(
     config_file: Path,
     tmp_path: Path,
