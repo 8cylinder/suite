@@ -1769,9 +1769,20 @@ def test_checkall_help_lists_shared_options(
     assert "Usage: suite checkall" in output
     assert "--no-fetch" in output
     assert "--update-dot-project" in output
-    assert "--merge-pr" in output
+    assert "--merge-pr" not in output
     assert "--workflows" not in output
     assert "--pr" not in output
+    assert not config_file.exists()
+
+
+def test_update_help_lists_merge_pr(
+    config_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["update", "-h"]) == 0
+
+    output = capsys.readouterr().out
+    assert "Usage: suite update" in output
+    assert "--merge-pr" in output
     assert not config_file.exists()
 
 
@@ -2772,7 +2783,7 @@ def _pr(number: int, title: str, *, draft: bool = False) -> PullRequest:
     )
 
 
-def test_checkall_merge_pr_prompts_and_merges_selected(
+def test_update_merge_pr_prompts_merges_and_pulls(
     config_file: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2780,21 +2791,32 @@ def test_checkall_merge_pr_prompts_and_merges_selected(
 ) -> None:
     _add_github_app(tmp_path, "one")
     prompts: list[tuple[str, bool]] = []
-    answers = iter([True, False])
+    answers = iter([True, False, True])
+    merged = False
 
     def fake_confirm(message: str, *, default: bool = False) -> bool:
         prompts.append((message, default))
         return next(answers)
 
-    merged: list[tuple[str, int]] = []
-    monkeypatch.setattr(
-        cli,
-        "check_app",
-        lambda app, *, fetch=True: CheckResult(
-            app=app, upstream="origin/main", branch="main"
-        ),
-    )
-    monkeypatch.setattr(cli, "check_workflows", _skip_workflows)
+    events: list[tuple[str, int | str]] = []
+
+    def fake_merge(repo: str, number: int) -> None:
+        nonlocal merged
+        events.append(("merge", number))
+        merged = True
+
+    def fake_pull(app: App) -> None:
+        events.append(("pull", app.name))
+
+    def fake_check_app(app: App, *, fetch: bool = True) -> CheckResult:
+        return CheckResult(
+            app=app,
+            behind=1 if merged else 0,
+            upstream="origin/main",
+            branch="main",
+        )
+
+    monkeypatch.setattr(cli, "check_app", fake_check_app)
     monkeypatch.setattr(
         cli,
         "check_pull_requests",
@@ -2805,27 +2827,27 @@ def test_checkall_merge_pr_prompts_and_merges_selected(
     monkeypatch.setattr(cli, "check_private", lambda app: False)
     monkeypatch.setattr(cli, "ensure_gh_authenticated", lambda: None)
     monkeypatch.setattr(cli.click, "confirm", fake_confirm)
-    monkeypatch.setattr(
-        cli,
-        "merge_pull_request",
-        lambda repo, number: merged.append((repo, number)),
-    )
+    monkeypatch.setattr(cli, "merge_pull_request", fake_merge)
+    monkeypatch.setattr(cli, "pull_app", fake_pull)
+    monkeypatch.setattr(cli, "has_install", lambda _path: False)
     capsys.readouterr()
 
-    assert main(["checkall", "--no-fetch", "--merge-pr"]) == 0
+    assert main(["update", "--merge-pr"]) == 0
 
     captured = capsys.readouterr()
     assert prompts == [
         ("Merge one #1 First change?", False),
         ("Merge one #2 Draft change (draft)?", False),
+        ("Pull one?", True),
     ]
-    assert merged == [("owner/one", 1)]
+    assert events == [("merge", 1), ("pull", "one")]
     assert "Merged one #1." in captured.out
     assert "Skipped one #2." in captured.out
+    assert "Pulled one" in captured.out
 
 
 @pytest.mark.parametrize("interrupt", [KeyboardInterrupt, cli.click.Abort])
-def test_checkall_merge_pr_exits_loop_on_interrupt(
+def test_update_merge_pr_exits_loop_and_skips_pulls_on_interrupt(
     interrupt: type[BaseException],
     config_file: Path,
     tmp_path: Path,
@@ -2834,6 +2856,7 @@ def test_checkall_merge_pr_exits_loop_on_interrupt(
 ) -> None:
     _add_github_app(tmp_path, "one")
     prompt_count = 0
+    pulled: list[str] = []
 
     def fake_confirm(message: str, *, default: bool = False) -> bool:
         nonlocal prompt_count
@@ -2843,14 +2866,7 @@ def test_checkall_merge_pr_exits_loop_on_interrupt(
         return True
 
     merged: list[int] = []
-    monkeypatch.setattr(
-        cli,
-        "check_app",
-        lambda app, *, fetch=True: CheckResult(
-            app=app, upstream="origin/main", branch="main"
-        ),
-    )
-    monkeypatch.setattr(cli, "check_workflows", _skip_workflows)
+    monkeypatch.setattr(cli, "check_app", _fake_update_check)
     monkeypatch.setattr(
         cli,
         "check_pull_requests",
@@ -2866,18 +2882,20 @@ def test_checkall_merge_pr_exits_loop_on_interrupt(
         "merge_pull_request",
         lambda repo, number: merged.append(number),
     )
+    monkeypatch.setattr(cli, "pull_app", lambda app: pulled.append(app.name))
     capsys.readouterr()
 
-    assert main(["checkall", "--no-fetch", "--merge-pr"]) == 1
+    assert main(["update", "--merge-pr"]) == 1
 
     captured = capsys.readouterr()
     assert prompt_count == 2
     assert merged == [1]
+    assert pulled == []
     assert "Merged one #1." in captured.out
     assert "Merge cancelled." in captured.err
 
 
-def test_checkall_merge_pr_reports_failure_and_continues(
+def test_update_merge_pr_reports_failure_and_continues(
     config_file: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2885,20 +2903,24 @@ def test_checkall_merge_pr_reports_failure_and_continues(
 ) -> None:
     _add_github_app(tmp_path, "one")
     merged: list[int] = []
+    pulled: list[str] = []
+    state = {"merged": False}
 
     def fake_merge(repo: str, number: int) -> None:
         merged.append(number)
         if number == 1:
             raise SuiteError("could not merge pull request #1: not mergeable")
+        state["merged"] = True
 
-    monkeypatch.setattr(
-        cli,
-        "check_app",
-        lambda app, *, fetch=True: CheckResult(
-            app=app, upstream="origin/main", branch="main"
-        ),
-    )
-    monkeypatch.setattr(cli, "check_workflows", _skip_workflows)
+    def fake_check_app(app: App, *, fetch: bool = True) -> CheckResult:
+        return CheckResult(
+            app=app,
+            behind=1 if state["merged"] else 0,
+            upstream="origin/main",
+            branch="main",
+        )
+
+    monkeypatch.setattr(cli, "check_app", fake_check_app)
     monkeypatch.setattr(
         cli,
         "check_pull_requests",
@@ -2910,15 +2932,30 @@ def test_checkall_merge_pr_reports_failure_and_continues(
         cli.click, "confirm", lambda message, *, default=False: True
     )
     monkeypatch.setattr(cli, "merge_pull_request", fake_merge)
+    monkeypatch.setattr(cli, "pull_app", lambda app: pulled.append(app.name))
+    monkeypatch.setattr(cli, "has_install", lambda _path: False)
     capsys.readouterr()
 
-    assert main(["checkall", "--no-fetch", "--merge-pr"]) == 1
+    assert main(["update", "--merge-pr"]) == 1
 
     captured = capsys.readouterr()
     assert merged == [1, 2]
+    assert pulled == ["one"]
     assert "could not merge pull request #1: not mergeable" in captured.err
     assert "Merged one #2." in captured.out
+    assert "Pulled one" in captured.out
 
+
+def test_checkall_rejects_merge_pr(
+    config_file: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _add_github_app(tmp_path, "one")
+
+    assert main(["checkall", "--merge-pr"]) == 2
+
+    assert "No such option" in capsys.readouterr().err
 
 def test_check_pr_piped_output_and_skipped_values(
     config_file: Path,

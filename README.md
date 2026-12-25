@@ -66,9 +66,9 @@ suite checkall
 | Command | Description |
 | --- | --- |
 | `suite check [APP ...] [--no-fetch] [--update-dot-project]` | Check applications for uncommitted changes, commits to pull, installed completions, and prompt-project registration. |
-| `suite checkall [APP ...] [--no-fetch] [--update-dot-project] [--merge-pr]` | Run `check` and also check gitleaks commit hooks, GitHub Actions workflow status, and open pull request counts, optionally prompting to merge each open pull request. |
+| `suite checkall [APP ...] [--no-fetch] [--update-dot-project]` | Run `check` and also check gitleaks commit hooks, GitHub Actions workflow status, and open pull request counts. |
 | `suite` | Check every application; same as `suite check`. |
-| `suite update` | Pull remote commits for clean applications, asking before each pull and offering `make install`. |
+| `suite update [--merge-pr]` | Pull remote commits for clean applications, asking before each pull and offering `make install`. With `--merge-pr`, prompt to merge open pull requests first. |
 | `suite add NAME PATH [-r/--remote URL] [--description TEXT] [--misc]` | Add an application whose checkout already exists at `PATH`. |
 | `suite install APP` | Clone a configured application into its local directory. |
 | `suite remove NAME` | Remove an application from the database. |
@@ -109,16 +109,13 @@ Running `suite` without a command is the same as `suite check`.
 ### `checkall`
 
 ```text
-suite checkall [APP ...] [--no-fetch] [--update-dot-project] [--merge-pr]
+suite checkall [APP ...] [--no-fetch] [--update-dot-project]
 ```
 
 `checkall` runs the same checks as `check`, with gitleaks commit-hook checks,
 GitHub Actions workflow status, and open pull request counts always enabled. It
 accepts the same application arguments and options as `check`, and adds
 **Gitleaks**, **Workflows**, and **PRs** columns to the table.
-
-- `--merge-pr`: after checking, prompt for each open pull request and merge it
-  with `gh pr merge --merge` when confirmed, or skip it when declined.
 
 Applications are checked in parallel, one thread per application, then printed
 once every check has finished, in alphabetical order by name. On a terminal a
@@ -209,12 +206,6 @@ source and target branches, and its URL. A blank line separates each pull
 request. Piped output writes this section to stderr so the tab-separated rows
 stay clean.
 
-With `--merge-pr`, `suite checkall` then loops through every open pull request
-and asks `Merge APP #NUMBER TITLE? [y/N]`. Confirming merges the pull request;
-declining skips it. Merge failures are reported and the remaining pull
-requests are still offered. Pressing Ctrl-C exits the merge loop without a
-traceback.
-
 The **View** column shows `🔒︎` for an application whose configured remote is
 a private GitHub repository and `🌐︎` for a public one (for example
 `dotfig-store`). Visibility is checked with `gh repo view` for every
@@ -271,13 +262,21 @@ prism   ~/dev/prism        ✓    x    -            -            -            mi
 ### `update`
 
 ```text
-suite update
+suite update [--merge-pr]
 ```
 
 `update` fetches every application, then considers only applications that are
 clean and have commits behind their upstream. Applications with uncommitted
 changes, commits to push, no upstream branch, a detached HEAD, or a failed
 fetch are skipped.
+
+With `--merge-pr`, `update` first loops through every open pull request for
+configured GitHub applications and asks `Merge APP #NUMBER TITLE? [y/N]`.
+Confirming merges the pull request with `gh pr merge --merge`; declining skips
+it. Merge failures are reported and the remaining pull requests are still
+offered. After any successful merge, `update` fetches again so the merged
+commits are included before deciding what to pull. Pressing Ctrl-C during the
+merge loop cancels the update without pulling anything.
 
 For each application with remote updates, `update` asks `Pull APP? [Y/n]`.
 Confirming fast-forwards the checkout with `git pull --ff-only`. After a

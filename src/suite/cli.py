@@ -102,6 +102,15 @@ class AppContext:
     config: Config | None = None
 
 
+@dataclass(slots=True)
+class _MergeOutcome:
+    """What happened while prompting to merge pull requests."""
+
+    merged: bool = False
+    failed: bool = False
+    cancelled: bool = False
+
+
 class _HelpOptions:
     """Give every command the same ``-h`` and ``--help`` options."""
 
@@ -217,18 +226,12 @@ def check(
     is_flag=True,
     help="add missing applications to ~/.prompt-projects",
 )
-@click.option(
-    "--merge-pr",
-    is_flag=True,
-    help="prompt to merge each open pull request",
-)
 @click.pass_context
 def checkall(
     ctx: click.Context,
     app: tuple[str, ...],
     no_fetch: bool,
     update_dot_project: bool,
-    merge_pr: bool,
 ) -> None:
     """Check applications, commit hooks, workflows, and pull requests."""
     ctx.exit(
@@ -240,16 +243,20 @@ def checkall(
             update_dot_project=update_dot_project,
             workflows=True,
             pull_requests=True,
-            merge_pr=merge_pr,
         )
     )
 
 
 @cli.command(help="pull remote updates for clean applications")
+@click.option(
+    "--merge-pr",
+    is_flag=True,
+    help="prompt to merge each open pull request before updating",
+)
 @click.pass_context
-def update(ctx: click.Context) -> None:
+def update(ctx: click.Context, merge_pr: bool) -> None:
     """Pull remote commits and optionally run make install."""
-    ctx.exit(_cmd_update(ctx, _load_config(ctx)))
+    ctx.exit(_cmd_update(ctx, _load_config(ctx), merge_pr=merge_pr))
 
 
 @cli.command(help="add an application")
@@ -430,7 +437,6 @@ def _cmd_check(
     update_dot_project: bool = False,
     workflows: bool = False,
     pull_requests: bool = False,
-    merge_pr: bool = False,
 ) -> int:
     if names:
         known = {app.name for app in config.apps}
@@ -568,16 +574,7 @@ def _cmd_check(
         _report_workflow_issues(out, err, results, workflow_results, tty=tty)
 
     if pull_requests:
-        for result in results:
-            pr_result = pr_results.get(result.app.name)
-            if pr_result is not None and pr_result.state == "error":
-                message = pr_result.message or "unknown error"
-                err.print(
-                    "[yellow]warning:[/yellow] "
-                    f"{escape(result.app.name)}: "
-                    f"could not count pull requests: {escape(message)}",
-                    soft_wrap=True,
-                )
+        _report_pull_request_errors(err, results, pr_results)
 
     for result in results:
         if result.fetch_error:
@@ -588,23 +585,20 @@ def _cmd_check(
                 soft_wrap=True,
             )
 
-    merge_failed = False
-    if pull_requests and merge_pr:
-        merge_failed = _merge_pull_requests(out, err, results, pr_results)
-
     workflow_problem = any(
         workflow.has_problem for workflow in workflow_results.values()
     )
-    if (
-        any(result.has_problem for result in results)
-        or workflow_problem
-        or merge_failed
-    ):
+    if any(result.has_problem for result in results) or workflow_problem:
         return 1
     return 0
 
 
-def _cmd_update(ctx: click.Context, config: Config) -> int:
+def _cmd_update(
+    ctx: click.Context,
+    config: Config,
+    *,
+    merge_pr: bool = False,
+) -> int:
     apps = sorted(config.apps, key=_app_sort_key)
     out, err = _consoles_for(ctx)
     tty = _stdout_is_tty()
@@ -616,13 +610,42 @@ def _cmd_update(ctx: click.Context, config: Config) -> int:
             err.print(message)
         return 0
 
-    if tty:
-        with out.status("Checking apps…", spinner="dots"):
-            checked = _check_all(apps, fetch=True)
-    else:
-        checked = _check_all(apps, fetch=True)
-    results = [result for result, _, _, _ in checked]
-    results.sort(key=lambda result: _app_sort_key(result.app))
+    if merge_pr and any(
+        app.kind != "misc" and github_repo(app.remote) for app in apps
+    ):
+        ensure_gh_authenticated()
+
+    def check(
+        *, pull_requests: bool
+    ) -> tuple[list[CheckResult], dict[str, PullRequestResult]]:
+        if tty:
+            with out.status("Checking apps…", spinner="dots"):
+                checked = _check_all(
+                    apps, fetch=True, pull_requests=pull_requests
+                )
+        else:
+            checked = _check_all(
+                apps, fetch=True, pull_requests=pull_requests
+            )
+        results = [result for result, _, _, _ in checked]
+        results.sort(key=lambda result: _app_sort_key(result.app))
+        pr_results = {
+            result.app.name: pull_request
+            for result, _, pull_request, _ in checked
+            if pull_request is not None
+        }
+        return results, pr_results
+
+    results, pr_results = check(pull_requests=merge_pr)
+    merge_failed = False
+    if merge_pr:
+        _report_pull_request_errors(err, results, pr_results)
+        outcome = _merge_pull_requests(out, err, results, pr_results)
+        if outcome.cancelled:
+            return 1
+        merge_failed = outcome.failed
+        if outcome.merged:
+            results, _ = check(pull_requests=False)
 
     for result in results:
         if result.fetch_error:
@@ -640,9 +663,9 @@ def _cmd_update(ctx: click.Context, config: Config) -> int:
             out.print(message)
         else:
             err.print(message)
-        return 0
+        return 1 if merge_failed else 0
 
-    failures = 0
+    failures = 1 if merge_failed else 0
     for result in candidates:
         app = result.app
         if not click.confirm(f"Pull {app.name}?", default=True):
@@ -742,9 +765,9 @@ def _merge_pull_requests(
     err: Console,
     results: Sequence[CheckResult],
     pr_results: Mapping[str, PullRequestResult],
-) -> bool:
+) -> _MergeOutcome:
     """Prompt to merge each open pull request; report failures."""
-    failed = False
+    outcome = _MergeOutcome()
     try:
         for result in results:
             pr_result = pr_results.get(result.app.name)
@@ -771,15 +794,34 @@ def _merge_pull_requests(
                         f"{escape(str(exc))}",
                         soft_wrap=True,
                     )
-                    failed = True
+                    outcome.failed = True
                     continue
+                outcome.merged = True
                 out.print(
                     f"Merged {escape(result.app.name)} #{pull_request.number}."
                 )
     except (click.Abort, KeyboardInterrupt):
         err.print("[yellow]Merge cancelled.[/yellow]", soft_wrap=True)
-        return True
-    return failed
+        outcome.cancelled = True
+    return outcome
+
+
+def _report_pull_request_errors(
+    err: Console,
+    results: Sequence[CheckResult],
+    pr_results: Mapping[str, PullRequestResult],
+) -> None:
+    """Warn about applications whose pull requests could not be counted."""
+    for result in results:
+        pr_result = pr_results.get(result.app.name)
+        if pr_result is not None and pr_result.state == "error":
+            message = pr_result.message or "unknown error"
+            err.print(
+                "[yellow]warning:[/yellow] "
+                f"{escape(result.app.name)}: "
+                f"could not count pull requests: {escape(message)}",
+                soft_wrap=True,
+            )
 
 
 def _report_pull_requests(
