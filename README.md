@@ -271,7 +271,7 @@ changes, commits to push, no upstream branch, a detached HEAD, or a failed
 fetch are skipped.
 
 With `--merge-pr`, `update` first loops through every open pull request for
-configured GitHub applications and asks `Merge APP #NUMBER TITLE? [y/N]`.
+configured GitHub applications and asks `Merge APP #NUMBER TITLE? [Y/n]`.
 Confirming merges the pull request with `gh pr merge --merge`; declining skips
 it. Merge failures are reported and the remaining pull requests are still
 offered. After any successful merge, `update` fetches again so the merged

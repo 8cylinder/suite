@@ -389,7 +389,7 @@ def test_add_existing_app_can_be_overwritten(
         == 0
     )
 
-    assert prompts == [("App 'cm' already exists. Overwrite?", False)]
+    assert prompts == [("App 'cm' already exists. Overwrite?", True)]
     data = _read_config(config_file)
     assert data["app"] == [
         {
@@ -2836,8 +2836,8 @@ def test_update_merge_pr_prompts_merges_and_pulls(
 
     captured = capsys.readouterr()
     assert prompts == [
-        ("Merge one #1 First change?", False),
-        ("Merge one #2 Draft change (draft)?", False),
+        ("Merge one #1 First change?", True),
+        ("Merge one #2 Draft change (draft)?", True),
         ("Pull one?", True),
     ]
     assert events == [("merge", 1), ("pull", "one")]

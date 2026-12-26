@@ -778,7 +778,7 @@ def _merge_pull_requests(
                 )
                 if pull_request.draft:
                     label += " (draft)"
-                if not click.confirm(f"Merge {label}?", default=False):
+                if not click.confirm(f"Merge {label}?", default=True):
                     out.print(
                         f"Skipped {escape(result.app.name)} "
                         f"#{pull_request.number}."
@@ -1325,7 +1325,7 @@ def _cmd_add(
     )
     existing = config.find(app.name)
     if existing is not None and not click.confirm(
-        f"App {app.name!r} already exists. Overwrite?", default=False
+        f"App {app.name!r} already exists. Overwrite?", default=True
     ):
         out.print(f"[yellow]Kept existing[/yellow] {escape(app.name)}.")
         return 0
